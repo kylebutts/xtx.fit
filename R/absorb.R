@@ -857,12 +857,10 @@ design_absorb_rows <- function(problem, singletons = TRUE, zero = FALSE, one = F
         }
         if (cl$G < 2L) stop("Clustered standard errors need at least two clusters.", call. = FALSE)
     }
-    ## Keep the filtered source for grouped summaries and on-demand row outputs.
-    al <- design_subset(x, cols = list(z = z, w = w, more = more, codes = lapply(cds, `[[`, "codes"), cl = cl))
-    x <- al$x
+    ## (the design and its columns combine as they are: nothing to align)
     list(x = x, x_rows = x,
-         cols = list(z = al$cols$z, w = al$cols$w, codes = al$cols$codes, cl = al$cols$cl),
-         more = al$cols$more, levels = lapply(cds, `[[`, "levels"), nsingle = as.integer(nsingle),
+         cols = list(z = z, w = w, codes = lapply(cds, `[[`, "codes"), cl = cl),
+         more = more, levels = lapply(cds, `[[`, "levels"), nsingle = as.integer(nsingle),
          nperfect = as.integer(nperfect), rows = rows, frame = if (!inherits(x, "xtx_remote")) x$vars)
 }
 
