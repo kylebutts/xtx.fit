@@ -183,23 +183,16 @@ bx <- glm(yp ~ x + g, poisson, dm, na.action = na.exclude)
 expect_equal(residuals(fx), residuals(bx), tolerance = 1e-6)
 expect_equal(fitted(fx), fitted(bx), tolerance = 1e-6)
 
-## a design with y: in memory a vector or a two-column matrix, remotely
-## column names; a missing response is an error in both (no rows are
-## dropped from a design), as for lm_xtx()
+## a design matrix with y: a vector or a two-column matrix; a missing
+## response is an error (no rows are dropped from a design), as for
+## lm_xtx(); a remote design is not fitted directly
 dc <- dd[complete.cases(dd[c("x", "g", "yb")]), ]
 D <- design_matrix(~ x + g, dc)
 expect_equal(coef(glm_xtx(D, binomial, y = dc$yb)), coef(glm(yb ~ x + g, binomial, dc)), tolerance = 1e-6)
 expect_equal(coef(glm_xtx(D, binomial, y = cbind(dc$s, dc$fl))), coef(glm(cbind(s, fl) ~ x + g, binomial, dc)), tolerance = 1e-6)
-if (length(modes) > 1L) {
-    expect_error(glm_xtx(design_matrix(~ x + g, con, table = "d"), binomial, y = "yb"), "NA/NaN/Inf in 'y'")
-    expect_error(glm_xtx(design_matrix(~ x + g, dd), binomial, y = dd$yb[!is.na(dd$x)]), "NA/NaN/Inf in 'y'")
-    Dr <- design_matrix(~ x + g, con, sql = "SELECT * FROM d WHERE yb IS NOT NULL")
-    expect_equal(coef(glm_xtx(Dr, binomial, y = "yb")), coef(glm(yb ~ x + g, binomial, dd)), tolerance = 1e-6)
-    Da <- design_matrix(~ x + g, con, table = "d")
-    expect_equal(coef(glm_xtx(Da, binomial, y = c("s", "fl"))), coef(glm(cbind(s, fl) ~ x + g, binomial, dd)), tolerance = 1e-6)
-    expect_equal(coef(glm_xtx(Da, poisson, y = "yp", offset = "le")),
-                 coef(glm(yp ~ x + g, poisson, dd, offset = le)), tolerance = 1e-6)
-}
+expect_error(glm_xtx(design_matrix(~ x + g, dd), binomial, y = dd$yb[!is.na(dd$x)]), "NA/NaN/Inf in 'y'")
+if (length(modes) > 1L)
+    expect_error(glm_xtx(design_matrix(~ x + g, con, table = "d"), binomial, y = "yb"), "not fitted directly")
 
 ## glm.fit()'s "NAs in V(mu)" and "NAs in d(mu)/d(eta)": an infinite x
 ## with a zero start slope gives eta = Inf * 0 = NaN on that row, so NaN

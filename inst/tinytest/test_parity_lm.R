@@ -189,25 +189,21 @@ DBI::dbWriteTable(con, "dk", dk)
 expect_identical(tryCatch(lm_xtx(y ~ x + f, con, table = "dk", na.action = na.pass), error = conditionMessage),
                  tryCatch(lm_xtx(y ~ x + f, dk, na.action = na.pass), error = conditionMessage))
 
-## a remote design with y, weights and offset (columns or expressions)
-D <- design_matrix(~ x + f, con, table = "d", na.action = na.omit)
+## a design matrix with y, weights and offset (a fit on a design has no
+## formula); a remote design is not fitted directly
 ok <- stats::complete.cases(d[c("x", "f", "y", "w", "z")])
 l <- lm(y ~ x + f, d[ok, ], weights = w, offset = log(z))
-Dk <- design_matrix(~ x + f, con, sql = "SELECT * FROM d WHERE y IS NOT NULL AND w IS NOT NULL AND NOT isnan(z)",
-                    na.action = na.omit)
-## (a fit on a design has no formula, in memory as remotely)
-fr <- lm_xtx(Dk, y = y, weights = "w", offset = log(z))
-check_methods(fr, l, "remote design", formula = FALSE)
 Dm <- design_matrix(~ x + f, d[ok, ])
 fm <- lm_xtx(Dm, y = d$y[ok], weights = d$w[ok], offset = log(d$z[ok]))
 check_methods(fm, l, "design in memory", formula = FALSE)
-expect_null(formula(fr))
 expect_null(formula(fm))
-expect_error(lm_xtx(D, y = "y"), "NA/NaN/Inf in 'y'")
-## ... with R expressions
+expect_error(lm_xtx(design_matrix(~ x + f, con, table = "d"), y = "y"), "not fitted directly")
+## the response, weights and offset of remote data as R expressions
 l <- lm(my_transform(y) ~ x + f, d[ok, ], weights = myfun(w), offset = log(myfun(z)))
-check_methods(suppressMessages(lm_xtx(Dk, y = my_transform(y), weights = myfun(w), offset = log(myfun(z)))),
-              l, "remote design, R expressions", formula = FALSE)
+check_methods(suppressMessages(lm_xtx(my_transform(y) ~ x + f, con,
+                                      sql = "SELECT * FROM d WHERE y IS NOT NULL AND w IS NOT NULL AND NOT isnan(z)",
+                                      weights = myfun(w), offset = log(myfun(z)))),
+              l, "remote data, R expressions")
 
 ## the engine with R expressions: a message with "auto", an error with "sql"
 expect_message(lm_xtx(y ~ x + f, con, table = "d", weights = myfun(x)),

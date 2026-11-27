@@ -150,18 +150,13 @@ check_fit(lm_xtx(y ~ xd + f1, pq), lm(y ~ xd + f1, dp), "parquet")
 check_fit(lm_xtx(y ~ xd + f1, con, sql = "SELECT * FROM d WHERE id <= 2000"),
           lm(y ~ xd + f1, dd[dd$id <= 2000, ]), "sql")
 
-## lm_xtx() on a remote design
+## a remote design is not fitted directly: its data and a formula are
 D <- design_matrix(y ~ xd + f1, con, table = "d")
-check_fit(lm_xtx(D), lm(y ~ xd + f1, dd), "remote design")
-check_fit(lm_xtx(D, weights = "w"), lm(y ~ xd + f1, dd, weights = w), "remote design, weighted")
-D2 <- design_matrix(~ xd + f1, con, table = "d", na.action = stats::na.omit)
-expect_error(lm_xtx(D2), "give `y`")
-expect_error(lm_xtx(D, data = con), "With a design matrix")
+expect_error(lm_xtx(D), "not fitted directly")
+expect_error(glm_xtx(D, gaussian), "not fitted directly")
 expect_error(lm_xtx(y ~ xd, con, table = "d", y = "y"), "`y` applies only")
-dk <- dd[stats::complete.cases(dd[c("xd", "f1")]), ]
-check_fit(lm_xtx(D2, y = "w"), lm(w ~ xd + f1, dk), "remote design, y column")
-## a response column with missing values: lm.fit()'s error, as in memory
-expect_error(lm_xtx(D2, y = "xc"), "NA/NaN/Inf in 'y'")
+check_fit(lm_xtx(y ~ xd + f1, con, table = "d", weights = "w"), lm(y ~ xd + f1, dd, weights = w), "weighted")
+check_fit(lm_xtx(w ~ xd + f1, con, table = "d"), lm(w ~ xd + f1, dd), "another response")
 
 ## errors as lm()
 DBI::dbWriteTable(con, "negw", transform(dd, w = -w))
@@ -206,15 +201,14 @@ X <- model.matrix(y ~ x * f, dk)
 fit <- lm(y ~ x * f, dk)
 e <- unname(residuals(fit))
 for (engine in "sql") {
-    D <- design_matrix(y ~ x * f, con, table = "ds", engine = engine, chunk_size = 64)
-    R <- residuals(lm_xtx(D))
-    expect_equal(dim(R), dim(D), info = engine)
+    R <- residuals(lm_xtx(y ~ x * f, con, table = "ds", engine = engine, chunk_size = 64))
+    expect_equal(dim(R), dim(X), info = engine)
     expect_true(same(crossprod(R, DBI::SQL('".resid" * ".resid"') * R), crossprod(X, e^2 * X)), info = engine)
     expect_true(same(crossprod(".resid" * R), crossprod(X, e^2 * X)), info = engine)
     expect_true(same(colSums(".resid" * R, group = "cl"), rowsum(e * X, dk$cl)), info = engine)
     expect_true(max(abs(crossprod(R, ".resid"))) < 1e-8, info = engine)
 }
-Rl <- residuals(lm_xtx(design_matrix(log(abs(y)) ~ x, con, table = "ds")))
+Rl <- residuals(lm_xtx(log(abs(y)) ~ x, con, table = "ds"))
 expect_true(max(abs(crossprod(Rl, ".resid"))) < 1e-8)
 
 test_con_done(con)

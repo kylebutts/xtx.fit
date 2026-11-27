@@ -6,16 +6,16 @@
 #' Fitting models on remote data
 #'
 #' [lm_xtx()] and [glm_xtx()] fit remote data (a DuckDB table or query, or
-#' Parquet files; see [xtx::design_remote]) and remote designs with the same
-#' arguments and methods as data in memory. The data stay in the database:
-#' the fits run on the remote products of 'xtx'.
+#' Parquet files; see [xtx::design_remote]) with the same arguments and
+#' methods as data in memory. The data stay in the database: the fits run on
+#' the remote products of 'xtx'. A fit takes the remote data and a formula;
+#' a remote design made with [xtx::design_matrix()] is not fitted directly.
 #'
 #' @name remote_fits
 #' @section Linear models:
 #' [lm_xtx()] works on remote data as on a data frame:
-#' `lm_xtx(y ~ x + f, con, table = "flights", weights = w, subset = year > 2000)`,
-#' or on a remote design: `lm_xtx(D, y = "col", weights = "w")`.
-#' `weights`, `offset`, `subset` and `y` are column names (strings or bare
+#' `lm_xtx(y ~ x + f, con, table = "flights", weights = w, subset = year > 2000)`.
+#' `weights`, `offset` and `subset` are column names (strings or bare
 #' names), `DBI::SQL()` expressions, or R expressions over the columns, as
 #' are the response and `offset()` terms of the formula. R expressions with
 #' a SQL translation (arithmetic as for the SQL engine; for `subset`, also
@@ -81,9 +81,8 @@
 #' [glm_xtx()] accepts remote data like [lm_xtx()]:
 #' `glm_xtx(y ~ x + f, binomial, con, table = "d", weights = w, offset = log(e))`,
 #' with `weights` and `offset` column names, `DBI::SQL()` or R expressions
-#' over the columns, `offset()` terms in the formula, and a remote design
-#' with `y` naming the response column (two columns for successes and
-#' failures). The fit is the same code as in memory, on the remote methods
+#' over the columns, and `offset()` terms in the formula. The fit is the
+#' same code as in memory, on the remote methods
 #' of the products: with few design patterns (see *Compression* in
 #' [xtx::design_remote]), the
 #' iterations run on the patterns; otherwise each iteration computes its

@@ -45,8 +45,8 @@ remote data can apply, in memory too; with fixed effects \code{na.omit} or
 value per row, and \code{data}, \code{subset}, \code{na.action} and \code{contrasts} do not
 apply. \code{data} can also be remote (a DuckDB connection with \code{table} or
 \code{sql}, or Parquet paths; see \link[xtx:design_remote]{xtx::design_remote}); \code{weights}, \code{offset} and
-\code{subset} are then columns, \code{DBI::SQL()} or R expressions with a SQL
-translation, as \code{y}, \code{weights} and \code{offset} with a remote design.}
+\code{subset} are then columns, \code{DBI::SQL()} or R expressions over the
+columns (see \link{remote_fits}).}
 
 \item{compress}{\code{"auto"}, \code{TRUE} or \code{FALSE}: fit on the sufficient
 statistics of rows that share a design pattern (see Details).}
@@ -60,9 +60,7 @@ rank-deficient fit, as in \code{\link[stats:predict.lm]{stats::predict.lm()}}.}
 \code{\link[=residuals]{residuals()}}, \code{\link[=fitted]{fitted()}} and \code{\link[=model.frame]{model.frame()}}.}
 
 \item{y}{With a design matrix as first argument, the numeric response,
-one value per row. With a remote design (see \link[xtx:design_remote]{xtx::design_remote}), a
-column, \code{DBI::SQL()} or R expression over its data (default: the
-response of its formula).}
+one value per row.}
 
 \item{vcov}{With fixed effects: \code{"iid"} or a one-sided formula naming a
 cluster variable (\code{~firm}). Without fixed effects only \code{"iid"}.}
@@ -156,9 +154,9 @@ supported. With \code{na.action = na.omit}, offsets of \code{newdata} are taken
 for the rows kept (\code{predict.lm()} would recycle them).
 
 \strong{Remote data.} \code{lm_xtx()} also fits remote data (a DuckDB table or
-query, or Parquet files) and remote designs, with the same arguments and
-methods; see the \emph{Linear models} section of \link{remote_fits} for how, and
-for the differences from in-memory fits.
+query, or Parquet files), with the same arguments and methods; see the
+\emph{Linear models} section of \link{remote_fits} for how, and for the differences
+from in-memory fits.
 }
 \section{Fixed effects}{
 

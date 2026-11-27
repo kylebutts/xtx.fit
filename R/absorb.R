@@ -747,47 +747,44 @@ xf_fe_uncenter <- function(est, center) {
 ## in a GLM (fixest's `fixef.rm`).
 ##
 ## `problem`: the input stage of the fit (xf_problem() with `fe`): its
-## design `x`, response `y` (the response the FE are fitted to, such as the
-## response minus an offset), weights `w`, rows `rows`, FE and cluster keys
-## `keys`, and `more`, a list of other columns of the rows to keep (offset,
-## GLM columns), all of which the fit may set before the call. `fixef.rm`:
-## as parsed by xf_fe_rm_arg(). `bounds` (GLMs): whether levels with an
-## all-0 or all-1 response have an infinite FE (xf_fe_bounds()). `wmsg`: the
-## error of a negative weight.
+## design `x`, the columns of its rows `cols` (the response, the weights `w`
+## and the others, which all follow the rows kept; elements that are not
+## columns of the rows, such as flags, are returned as they are), rows
+## `rows` and FE and cluster keys `keys`. `on`: the name in `cols` of the
+## response the FE are fitted to. `fixef.rm`: as parsed by xf_fe_rm_arg().
+## `bounds` (GLMs): whether levels with an all-0 or all-1 response have an
+## infinite FE (xf_fe_bounds()).
 ##
-## Returns a list: `x` (the design of the rows kept), `cols` (`z`, the
-## response; `w`, the weights or NULL; `codes`, the FE groupings, one per
-## FE; `cl`, the cluster grouping or NULL), `more` (the columns of
-## `problem$more` on those rows), `levels` (per FE, a data frame of the
-## levels in code order), `nsingle` and `nperfect` (the rows dropped as
+## Returns a list: `x` (the design of the rows kept), `cols` (those of the
+## problem on these rows, with `codes`, the FE groupings, one per FE, and
+## `cl`, the cluster grouping or NULL), `levels` (per FE, a data frame of
+## the levels in code order), `nsingle` and `nperfect` (the rows dropped as
 ## singletons and as perfectly fit), `rows` (in memory, the rows of the
 ## model frame kept) and `frame` (in memory, the model frame of those rows;
 ## NULL remotely). `g$G` is the number of levels of grouping `g`.
-xf_fe_rows <- function(problem, fixef.rm, bounds = list(), wmsg = "missing or negative weights not allowed") {
-    ## (is.finite() is never NA: the sum counts the negative weights)
-    if (!is.null(problem$w) && sum(is.finite(problem$w) & problem$w < 0) > 0) stop(wmsg, call. = FALSE)
+xf_fe_rows <- function(problem, fixef.rm, bounds = list(), on = "y") {
     singletons <- fixef.rm %in% c("singleton", "perfect_fit")
     zero <- isTRUE(bounds$zero) && fixef.rm %in% c("infinite_coef", "perfect_fit")
     one <- isTRUE(bounds$one) && fixef.rm %in% c("infinite_coef", "perfect_fit")
-    base <- problem
     clv <- problem$cluster
     fe_names <- names(problem$keys$fe)
-    x <- base$x
-    z <- base$y
-    w <- base$w
-    rows <- base$rows
-    more <- base$more
-    keys <- base$keys$fe
-    clkey <- base$keys$cl
-    restrict <- function(keep) {
-        ## (keep is never missing: the logical columns are NA-safe)
-        nd <- xf_sum(!keep)
+    x <- problem$x
+    cols <- problem$cols
+    ## the columns of the rows
+    rc <- Filter(Negate(is.null), cols[intersect(xf_row_columns, names(cols))])
+    z <- rc[[on]]
+    w <- rc$w
+    rows <- problem$rows
+    keys <- problem$keys$fe
+    clkey <- problem$keys$cl
+    ## keep the rows where `keep` is TRUE (never missing: the logical columns
+    ## are NA-safe); `nd`: how many are dropped
+    restrict <- function(keep, nd = xf_sum(!keep)) {
         if (nd == 0) return(0)
-        s <- design_subset(x, keep, list(z = z, w = w, rows = rows, more = more, keys = keys, clkey = clkey))
-        z <<- s$cols$z
-        w <<- s$cols$w
+        s <- design_subset(x, keep, list(rc = rc, rows = rows, keys = keys, clkey = clkey))
+        rc <<- s$cols$rc
+        z <<- rc[[on]]
         rows <<- s$cols$rows
-        more <<- s$cols$more
         keys <<- s$cols$keys
         clkey <<- s$cols$clkey
         x <<- s$x
@@ -798,7 +795,11 @@ xf_fe_rows <- function(problem, fixef.rm, bounds = list(), wmsg = "missing or ne
     keep <- is.finite(z)
     if (!is.null(w)) keep <- keep & is.finite(w) & w != 0
     for (k in c(keys, list(clkey))) if (!is.null(k)) keep <- keep & xf_key_complete(k)
-    restrict(keep)
+    ## one pass: the negative weights, an error (is.finite() is never NA: the
+    ## sum counts them), and the rows to drop
+    s <- xf_c_sums(if (is.null(w)) 0 else is.finite(w) & w < 0, !keep)
+    if (s[1L] > 0) stop(xf_weights_msg, call. = FALSE)
+    restrict(keep, s[2L])
     rm_single <- singletons
     rm0 <- zero
     rm1 <- one
@@ -816,8 +817,8 @@ xf_fe_rows <- function(problem, fixef.rm, bounds = list(), wmsg = "missing or ne
             })
         } else {
             one <- col_const(z, 1)
-            cols <- xf_cbind(one, if (rm0) xf_count(z != 0) else one, if (rm1) xf_count(z != 1) else one)
-            cnt <- lapply(cds, function(cd) group_sums(cols, cd$codes))
+            counted <- xf_cbind(one, if (rm0) xf_count(z != 0) else one, if (rm1) xf_count(z != 1) else one)
+            cnt <- lapply(cds, function(cd) group_sums(counted, cd$codes))
         }
         ## per level, once: perfectly fit (counted as such when it is also
         ## a singleton), or a singleton
@@ -854,11 +855,19 @@ xf_fe_rows <- function(problem, fixef.rm, bounds = list(), wmsg = "missing or ne
         if (cl$G < 2L) stop("Clustered standard errors need at least two clusters.", call. = FALSE)
     }
     ## (the design and its columns combine as they are: nothing to align)
-    list(x = x,
-         cols = list(z = z, w = w, codes = lapply(cds, `[[`, "codes"), cl = cl),
-         more = more, levels = lapply(cds, `[[`, "levels"), nsingle = as.integer(nsingle),
+    cols[names(rc)] <- rc
+    cols$codes <- lapply(cds, `[[`, "codes")
+    cols["cl"] <- list(cl)
+    list(x = x, cols = cols, levels = lapply(cds, `[[`, "levels"), nsingle = as.integer(nsingle),
          nperfect = as.integer(nperfect), rows = rows, frame = if (!inherits(x, "xtx_remote")) x$vars)
 }
+
+## The names, in the `cols` of a problem, of the columns of its rows: the
+## response `y` (a linear model with FE: `z`, the response minus the
+## offset), the weights `w`, the offset `off` and, for a GLM, the trials `n`,
+## the two columns `a` and `b` of a two-column response and the response as
+## given `y0`.
+xf_row_columns <- c("y", "z", "w", "off", "n", "a", "b", "y0")
 
 
 ## TRUE on the rows where no variable of a key (xtx::design_key()) is

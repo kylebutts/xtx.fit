@@ -32,8 +32,8 @@ glm_xtx(
 )
 }
 \arguments{
-\item{formula}{A model formula, as in \code{\link[stats:glm]{stats::glm()}}, a \code{\link[xtx:design_matrix]{xtx::design_matrix()}}
-(then give the response as \code{y}) or a remote design.}
+\item{formula}{A model formula, as in \code{\link[stats:glm]{stats::glm()}}, or a
+\code{\link[xtx:design_matrix]{xtx::design_matrix()}} (then give the response as \code{y}).}
 
 \item{family}{A family object, function or name, as in \code{\link[stats:glm]{stats::glm()}}.}
 
@@ -55,8 +55,7 @@ names, \code{DBI::SQL()} expressions or R expressions over the columns
 
 \item{y}{With a design matrix as first argument, the response: a numeric
 vector, a factor, or a two-column matrix of successes and failures (as
-in \code{\link[=glm.fit]{glm.fit()}}). With a remote design, the name of the response column,
-or the names of two columns (successes and failures).}
+in \code{\link[=glm.fit]{glm.fit()}}).}
 
 \item{vcov}{With fixed effects: \code{"iid"} or a one-sided formula naming a
 cluster variable (\code{~firm}). Without fixed effects only \code{"iid"}.}
@@ -125,9 +124,8 @@ works in memory and on remote data alike; other family objects are an
 error.
 
 \strong{Remote data.} \code{data} can be a DuckDB connection (with \code{table} or
-\code{sql}) or Parquet paths, and the first argument a remote design (see
-\link[xtx:design_remote]{xtx::design_remote}); \code{weights} and \code{offset} are then column names, \code{DBI::SQL()}
-or R expressions over the columns.
+\code{sql}) or Parquet paths (see \link[xtx:design_remote]{xtx::design_remote}); \code{weights} and \code{offset}
+are then column names, \code{DBI::SQL()} or R expressions over the columns.
 The fit is the same code as in memory: its columns (response, weights,
 linear predictor, working weights) are SQL expressions, and its products
 with the design run in the database. See the section

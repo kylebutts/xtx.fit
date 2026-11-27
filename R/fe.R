@@ -87,7 +87,7 @@ xf_fe_labels <- function(lv) {
 ## Only the first step differs between data in memory and remote data, as
 ## it does without FE: building the design of the rows with complete model
 ## variables, with the response and weights as columns (a model frame in
-## memory; a remote design and design_resolve() remotely). The rows used, the
+## memory; a remote frame remotely). The rows used, the
 ## FE codes, the removal of singletons, the estimator, the methods and the
 ## predictions are one code path on the primitives.
 
@@ -171,8 +171,7 @@ NULL
 
 ## Entry point from lm_xtx(): `call` is its matched call, `env` its
 ## parent frame.
-xf_fe_lm <- function(call, env, formula, contrasts, compress, tol, tol_missing, model,
-                     vcov, fixef.rm, dots) {
+xf_fe_lm <- function(call, env, formula, data, contrasts, compress, tol, tol_missing, model, vcov, fixef.rm, dots) {
     ## (arguments checked by lm_xtx(): checks.R)
     ## aliasing: fixest's criterion (residual variance below tol times the
     ## variance before the FE), with fixest's default collin.tol = 1e-10
@@ -180,18 +179,13 @@ xf_fe_lm <- function(call, env, formula, contrasts, compress, tol, tol_missing, 
     pf <- xf_fe_parse(formula)
     clv <- xf_fe_vcov_arg(vcov)
     fixef.rm <- xf_fe_rm_arg(fixef.rm)
-    data <- if (is.null(call$data)) NULL else eval(call$data, env)
     ## the design of the rows with complete model variables, with the
-    ## response and weights as columns (remote_fit.R)
+    ## response and weights as columns (problem.R)
     base <- xf_problem(call, env, pf$main, data, contrasts, dots, fe = pf$fe, cluster = clv)
-    if (is.matrix(base$y)) stop("Multivariate responses are not supported.", call. = FALSE)
-    if (!is.numeric(base$y) && !inherits(base$y, "xtx_column")) stop("The response must be numeric.", call. = FALSE)
-    ## an offset: the fit is that of y - offset
-    if (!is.null(base$off)) {
-        base$y <- base$y - base$off
-        base$more <- list(off = base$off)
-    }
-    prob <- xf_fe_rows(base, fixef.rm)
+    ## the response the FE are fitted to: z, the response less the offset
+    cols <- base$cols
+    base$cols <- list(z = if (is.null(cols$off)) cols$y else cols$y - cols$off, w = cols$w, off = cols$off)
+    prob <- xf_fe_rows(base, fixef.rm, on = "z")
     est <- xf_fe_estimate(prob$x, prob$cols, tol, !is.null(clv))
     fit <- xf_fe_finish(est, colnames(prob$x), pf, prob$levels, clv, prob$nsingle, base$nall)
     w <- prob$cols$w
@@ -199,7 +193,6 @@ xf_fe_lm <- function(call, env, formula, contrasts, compress, tol, tol_missing, 
     fit$sumlogw <- if (is.null(w)) 0 else sum(log(w))
     fit$x <- prob$x
     fit$cols <- prob$cols
-    fit$cols$off <- prob$more$off
     fit$offset_call <- call$offset
     fit$env <- base$env
     fit$terms <- base$terms

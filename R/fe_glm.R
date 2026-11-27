@@ -92,16 +92,9 @@ xf_fe_glm <- function(call, env, formula, family, data, start, control, contrast
     ## the design of the rows with complete variables, and the columns of the
     ## response, weights and offset (remote_fit.R)
     base <- xf_problem(call, env, pf$main, data, contrasts, dots, family = k, fe = pf$fe, cluster = clv)
-    gc <- base$cols
-    ## the columns of the GLM other than y and w go along with the rows kept
-    flags <- gc[c("cbind", "weighted")]
-    base$y <- gc$y
-    base$w <- gc$w
-    base$more <- Filter(Negate(is.null), gc[c("n", "off", "a", "b", "y0")])
-    prob <- xf_fe_rows(base, fixef.rm, xf_fe_bounds(family), wmsg = "negative weights not allowed")
-    cols <- c(list(y = prob$cols$z, w = prob$cols$w), prob$more, flags)
-    if (is.null(cols$y0)) cols["y0"] <- list(NULL)
-    res <- xf_fe_glm_estimate(prob$x, cols, prob$cols$codes, prob$cols$cl, family, control)
+    prob <- xf_fe_rows(base, fixef.rm, xf_fe_bounds(family))
+    cols <- prob$cols
+    res <- xf_fe_glm_estimate(prob$x, cols, cols$codes, cols$cl, family, control)
     fit <- res$fit
     est <- res$est
     x <- prob$x
@@ -116,7 +109,7 @@ xf_fe_glm <- function(call, env, formula, family, data, start, control, contrast
     ## clustered: kept beside the iid covariance (vcov() chooses)
     if (!is.null(clv)) fit$vcov_cluster <- sh$vcov_cluster
     ## the rows of the fit: the design (not centered) and its columns
-    fit$data <- list(design = x, y = cols$y, weights = cols$w, offset = cols$off, codes = prob$cols$codes)
+    fit$data <- list(design = x, y = cols$y, weights = cols$w, offset = cols$off, codes = cols$codes)
     fit$solver_fit <- NULL
     fit$call <- call
     fit$terms <- base$terms
@@ -146,7 +139,7 @@ xf_fe_glm_estimate <- function(x, cols, codes, cl, family, control) {
     opts <- xf_fe_control()
     ## aliasing: fixest's criterion, with feglm()'s collin.tol = 1e-9
     tol <- 1e-9
-    nms <- intersect(c("y", "w", "n", "off", "a", "b", "y0"), names(cols))
+    nms <- names(Filter(Negate(is.null), cols[intersect(xf_row_columns, names(cols))]))
     ## (the columns carried over to the centered design)
     ctr <- if (opts$center) design_center(x, list(cols = cols[nms], codes = codes, cl = cl)) else NULL
     run <- function(xx, cc0) {
@@ -155,8 +148,7 @@ xf_fe_glm_estimate <- function(x, cols, codes, cl, family, control) {
         cd <- cc0$codes
         cl2 <- cc0$cl
         solver <- xf_fe_solver(xx, cd, tol, opts)
-        fit <- xf_glm_fit(xx, cc, family, NULL, control, TRUE, FALSE, wmsg = "negative weights not allowed",
-                         solver = solver)
+        fit <- xf_glm_fit(xx, cc, family, NULL, control, TRUE, FALSE, solver = solver)
         est <- fit$solver_fit$est
         ## (the scores from the absorption operator of the last step)
         if (!is.null(cl2)) est <- xf_fe_cluster(est, cl2, solver$we(est))

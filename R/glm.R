@@ -65,9 +65,8 @@
 #' error.
 #'
 #' **Remote data.** `data` can be a DuckDB connection (with `table` or
-#' `sql`) or Parquet paths, and the first argument a remote design (see
-#' [xtx::design_remote]); `weights` and `offset` are then column names, `DBI::SQL()`
-#' or R expressions over the columns.
+#' `sql`) or Parquet paths (see [xtx::design_remote]); `weights` and `offset`
+#' are then column names, `DBI::SQL()` or R expressions over the columns.
 #' The fit is the same code as in memory: its columns (response, weights,
 #' linear predictor, working weights) are SQL expressions, and its products
 #' with the design run in the database. See the section
@@ -140,8 +139,8 @@
 #' for a design matrix, where `glm.fit()` would not). Extra arguments do not
 #' go to [glm.control()]: give `control = list(maxit = 50)`.
 #'
-#' @param formula A model formula, as in [stats::glm()], a [xtx::design_matrix()]
-#'   (then give the response as `y`) or a remote design.
+#' @param formula A model formula, as in [stats::glm()], or a
+#'   [xtx::design_matrix()] (then give the response as `y`).
 #' @param family A family object, function or name, as in [stats::glm()].
 #' @param data,weights,na.action,start,offset,contrasts
 #'   As in [stats::glm()] (`na.action`: `na.omit`, `na.exclude` or
@@ -158,8 +157,7 @@
 #'   [residuals()], [fitted()] and [predict()] without `newdata`.
 #' @param y With a design matrix as first argument, the response: a numeric
 #'   vector, a factor, or a two-column matrix of successes and failures (as
-#'   in [glm.fit()]). With a remote design, the name of the response column,
-#'   or the names of two columns (successes and failures).
+#'   in [glm.fit()]).
 #' @param vcov With fixed effects: `"iid"` or a one-sided formula naming a
 #'   cluster variable (`~firm`). Without fixed effects only `"iid"`.
 #' @param fixef.rm With fixed effects: `"perfect_fit"` (default),
@@ -205,23 +203,21 @@ glm_xtx <- function(formula, family = stats::gaussian, data, weights, na.action,
     control <- do.call(stats::glm.control, as.list(control))
     cl <- match.call()
     ## argument checks (checks.R)
-    design <- inherits(formula, c("xtx_matrix", "xtx_remote"))
+    design <- xf_is_design(formula)
     fe <- !design && xf_fe_has_bar(formula)
     xf_check_call(design, c(data = !missing(data), na.action = !missing(na.action), contrasts = !is.null(contrasts)),
                   y, ...)
     if (!design && !missing(na.action)) xf_check_na(na.action, fe, glm = TRUE)
     xf_check_fit_args(compress, model, vcov = vcov, fe = fe, start = start)
+    data <- if (missing(data)) NULL else data
     ## fixed effects (fe_glm.R)
-    if (fe) {
-        return(xf_fe_glm(cl, parent.frame(), formula, family, if (missing(data)) NULL else data, start, control,
-                         contrasts, compress, model, vcov, fixef.rm, xf_dots(...)))
-    }
-    ## the design and columns of a data frame, remote data, a design matrix
-    ## or a remote design (remote_fit.R)
-    P <- xf_problem(cl, parent.frame(), formula, if (missing(data)) NULL else data, contrasts, xf_dots(...),
-                        family = cf, frame = environment())
-    fit <- xf_glm_fit(P$x, P$cols, family, start, control, P$intercept, compress,
-                     wmsg = "negative weights not allowed")
+    if (fe)
+        return(xf_fe_glm(cl, parent.frame(), formula, family, data, start, control, contrasts, compress, model,
+                         vcov, fixef.rm, xf_dots(...)))
+    ## the design and the columns of a data frame, remote data or a design
+    ## matrix (problem.R)
+    P <- xf_problem(cl, parent.frame(), formula, data, contrasts, xf_dots(...), family = cf, frame = environment())
+    fit <- xf_glm_fit(P$x, P$cols, family, start, control, P$intercept, compress)
     fit$call <- cl
     fit$terms <- P$terms
     fit$formula <- P$formula
@@ -266,7 +262,7 @@ xf_compute_all <- function(...) {
 
 ## The checks of glm() and of the family's initialize, and the sums every
 ## fit needs, in one pass over the rows.
-xf_glm_checks <- function(cols, k, start, wmsg) {
+xf_glm_checks <- function(cols, k, start) {
     y <- cols$y
     w <- cols$w
     one <- 0 * y + 1
@@ -297,7 +293,7 @@ xf_glm_checks <- function(cols, k, start, wmsg) {
     s <- unname(do.call(col_sums, unname(all_cols)))
     ck <- stats::setNames(as.list(s[seq_along(sums)]), names(sums))
     if (ck$n == 0) stop("0 (non-NA) cases", call. = FALSE)
-    if (ck$neg > 0) stop(wmsg, call. = FALSE)
+    if (ck$neg > 0) stop(xf_weights_msg, call. = FALSE)
     if (ck$infw > 0) stop("NA/NaN/Inf in 'weights'", call. = FALSE)
     for (j in seq_along(chk)) {
         v <- s[length(sums) + j]
@@ -326,10 +322,10 @@ xf_glm_checks <- function(cols, k, start, wmsg) {
 ## (as xf_glm_wls_design()), np the number of parameters (fixed effects:
 ## xf_fe_solver()). The fit is then not compressed and has no `start`.
 ## (`cf` and `k`: the family on columns, xf_column_family(); one object.)
-xf_glm_fit <- function(x, cols, family, start, control, intercept, compress, wmsg, solver = NULL) {
+xf_glm_fit <- function(x, cols, family, start, control, intercept, compress, solver = NULL) {
     cf <- xf_column_family(family)
     k <- cf
-    ck <- xf_glm_checks(cols, k, start, wmsg)
+    ck <- xf_glm_checks(cols, k, start)
     tol <- min(1e-07, control$epsilon / 1000)
     p <- ncol(x)
     if (!is.null(start) && length(start) != p)

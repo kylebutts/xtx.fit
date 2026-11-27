@@ -1,5 +1,5 @@
-## Small helpers: a refinement loop, and the connection, quoting and
-## queries of a remote design ('xtx' has the same under the names xtx_*).
+## Small helpers: a refinement loop, and operations on designs and columns
+## in the forms the fitting code uses.
 
 ## Iterative refinement, the one driver of qr() (xtx_qr_refine()) and of
 ## fits with fixed effects (xf_fe_refine()): up to `steps` times, the
@@ -18,30 +18,6 @@ xf_refine <- function(sol, residual, correct, steps, stop = function(step, r, it
         if (stop(step, r, it)) return(list(sol = sol, r = r, stopped = TRUE))
     }
     list(sol = sol, r = r, stopped = FALSE)
-}
-
-xf_deparse2 <- function(x) {
-    paste(deparse(x, width.cutoff = 500L, backtick = !is.symbol(x) && is.language(x)),
-          collapse = " ")
-}
-
-## The expressions of a fit that SQL cannot compute, as one message:
-## "weights `myfun(x)` cannot be translated to SQL (myfun() has no SQL
-## translation)".
-xf_untranslated_msg <- function(items) {
-    nm <- names(items)[1L]
-    sprintf("%s `%s` cannot be translated to SQL (%s)", nm, xf_deparse2(items[[1L]]$expr), items[[1L]]$reason)
-}
-
-## A column name argument (y, weights, group): check and quote.
-xf_remote_column <- function(D, x, what, several = FALSE) {
-    if (several) checkmate::assert_character(x, min.len = 1L, any.missing = FALSE, .var.name = what)
-    else checkmate::assert_string(x, .var.name = what)
-    miss <- setdiff(x, names(D$src$types))
-    if (length(miss))
-        stop(sprintf("`%s`: no column %s in the remote data.", what, paste0("`", miss, "`", collapse = ", ")),
-             call. = FALSE)
-    x
 }
 
 ## Is `x` remote data: a DBI connection, or the paths of Parquet files (a

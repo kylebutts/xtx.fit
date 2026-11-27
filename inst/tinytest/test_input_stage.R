@@ -2,16 +2,15 @@
 # effects; in memory and on a DuckDB table): every error and warning
 # message, exactly (fixed = TRUE), and the error reported when a call has
 # two problems (validation order). The behaviour is the same in memory and
-# remotely; where lm() and glm() differ, the model kind decides, as in base R:
-# * offsets: lm() says "is %d, should equal", glm() and FE "is %d should equal";
-# * weights: LM "missing or negative weights not allowed", GLM "negative
-#   weights not allowed".
-# Where base R has no message of its own, one is chosen for both modes:
+# remotely, and the messages are the same for every kind of model:
+# * weights: "missing or negative weights not allowed", and "NA/NaN/Inf in
+#   'weights'" for weights that are infinite;
+# * offsets of the wrong length: "number of offsets is %d, should equal %d
+#   (number of observations)";
 # * weights with several columns (a matrix): the in-memory error of a design
-#   scaled by a vector that is not one value per row;
-# * missing weights on a GLM design matrix: "NA/NaN/Inf in 'weights'", the
-#   GLM's error for weights that are not finite (glm() has none; lm()'s
-#   "missing or negative" would contradict the GLM's "negative weights").
+#   scaled by a vector that is not one value per row.
+# A linear model, with or without fixed effects, checks its response before
+# its weights and offset; a GLM after them.
 # na.action: only the functions remote data can apply (na.omit, na.exclude,
 # na.fail and, for a linear model, na.pass; with fixed effects na.omit or
 # na.exclude), in memory too. Columns of the wrong type (bare names) are
@@ -19,8 +18,9 @@
 # Left between the modes: an expression (not a bare column) of the wrong
 # type as the response (remotely "`...` is not numeric."); with two
 # problems, matrix weights and a non-numeric offset (remotely the offset
-# first); errors of the model frame (an unknown object in `subset`) against
-# column types (remotely the types first).
+# first), a response and weights of the wrong type in a linear model
+# (remotely the weights first); errors of the model frame (an unknown
+# object in `subset`) against column types (remotely the types first).
 if (!requireNamespace("duckdb", quietly = TRUE) || !requireNamespace("DBI", quietly = TRUE))
     exit_file("duckdb is not installed")
 source("helpers.R")
@@ -162,7 +162,7 @@ expect_error(glm_xtx(y ~ x, gaussian, con, table = "d", y = 1, compress = "no"),
 
 # GLM memory
 expect_error(glm_xtx(b1 ~ x, binomial, d, weights = wneg),
-             "negative weights not allowed", fixed = TRUE)
+             "missing or negative weights not allowed", fixed = TRUE)
 expect_error(glm_xtx(y ~ x, gaussian, d, weights = wna, na.action = na.fail),
              "missing values in object", fixed = TRUE)
 expect_error(glm_xtx(y ~ x, gaussian, d, weights = ch),
@@ -222,7 +222,7 @@ expect_error(glm_xtx(y ~ x, gaussian, d, start = 1),
 
 # GLM remote
 expect_error(glm_xtx(b1 ~ x, binomial, con, table = "d", weights = wneg),
-             "negative weights not allowed", fixed = TRUE)
+             "missing or negative weights not allowed", fixed = TRUE)
 expect_error(glm_xtx(y ~ x, gaussian, con, table = "d", weights = wna, na.action = na.fail),
              "missing values in object", fixed = TRUE)
 expect_error(glm_xtx(y ~ x, gaussian, con, table = "d", weights = ch),
@@ -244,8 +244,6 @@ expect_error(glm_xtx(f ~ x, poisson, con, table = "d"),
 expect_error(glm_xtx(ch ~ x, poisson, con, table = "d"),
              "A factor response needs a binomial family.", fixed = TRUE)
 expect_inherits(glm_xtx(f ~ x, binomial, con, table = "d"), "xtx_glm")
-expect_error(glm_xtx(design_matrix(~ x, con, table = "d"), poisson, y = "f"),
-             "A factor response needs a binomial family.", fixed = TRUE)
 expect_error(glm_xtx(cbind(b1, fails, k) ~ x, binomial, con, table = "d"),
              "A two-column response needs two columns (successes and failures).", fixed = TRUE)
 expect_error(glm_xtx(cbind(b1, fails) ~ x, poisson, con, table = "d"),
@@ -314,7 +312,7 @@ expect_error(lm_xtx(y ~ x | id, d, foo = 1, weights = wneg),
 expect_error(lm_xtx(ch ~ x | id, d, weights = wneg),
              "The response must be numeric.", fixed = TRUE)
 expect_error(lm_xtx(ch ~ x | id, d, weights = ch),
-             "'weights' must be a numeric vector", fixed = TRUE)
+             "The response must be numeric.", fixed = TRUE)
 expect_error(lm_xtx(y ~ x | id, d, subset = x > 0, compress = TRUE),
              "`compress = TRUE` is not supported with fixed effects.", fixed = TRUE)
 expect_error(lm_xtx(y ~ x | id, d, vcov = ~nosuch),
@@ -361,7 +359,7 @@ expect_error(lm_xtx(y ~ x | id, con, table = "d", vcov = ~nosuch),
 
 # FE GLM memory
 expect_error(glm_xtx(b1 ~ x | id, binomial, d, weights = wneg),
-             "negative weights not allowed", fixed = TRUE)
+             "missing or negative weights not allowed", fixed = TRUE)
 expect_error(glm_xtx(k ~ x | id, poisson, d, weights = ch),
              "'weights' must be a numeric vector", fixed = TRUE)
 expect_error(glm_xtx(k ~ x | id, poisson, d, offset = 1:3),
@@ -393,7 +391,7 @@ expect_error(glm_xtx(f ~ x | id, poisson, d, weights = ch),
 
 # FE GLM remote
 expect_error(glm_xtx(b1 ~ x | id, binomial, con, table = "d", weights = wneg),
-             "negative weights not allowed", fixed = TRUE)
+             "missing or negative weights not allowed", fixed = TRUE)
 expect_error(glm_xtx(k ~ x | id, poisson, con, table = "d", weights = ch),
              "'weights' must be a numeric vector", fixed = TRUE)
 expect_error(glm_xtx(~ x | id, poisson, con, table = "d"),
@@ -416,32 +414,23 @@ expect_error(glm_xtx(k ~ x | id, poisson, con, table = "d", foo = 1, weights = w
              "Unknown arguments: foo", fixed = TRUE)
 expect_error(glm_xtx(f ~ x | id, poisson, con, table = "d", weights = ch),
              "'weights' must be a numeric vector", fixed = TRUE)
-# Negative weights on a design matrix: the wording of lm() or glm()
+# Negative weights on a design matrix
 Dm <- design_matrix(~ x, d)
-Dr <- design_matrix(~ x, con, table = "d")
 expect_error(lm_xtx(Dm, y = d$y, weights = d$wneg),
              "missing or negative weights not allowed", fixed = TRUE)
-expect_error(lm_xtx(Dr, y = "y", weights = wneg),
-             "missing or negative weights not allowed", fixed = TRUE)
 expect_error(glm_xtx(Dm, binomial, y = d$b1, weights = d$wneg),
-             "negative weights not allowed", fixed = TRUE)
-expect_error(glm_xtx(Dr, binomial, y = "b1", weights = wneg),
-             "negative weights not allowed", fixed = TRUE)
-expect_false(grepl("missing", tryCatch(glm_xtx(Dm, binomial, y = d$b1, weights = d$wneg),
-                                       error = conditionMessage)))
-expect_false(grepl("missing", tryCatch(glm_xtx(Dr, binomial, y = "b1", weights = wneg),
-                                       error = conditionMessage)))
+             "missing or negative weights not allowed", fixed = TRUE)
 
 # Offsets of the wrong length (a matrix offset), two problems, na.action,
 # contrasts, non-numeric offsets and subsets, zero weights
 expect_error(lm_xtx(y ~ x, d, offset = cbind(z, z)),
              "number of offsets is 80, should equal 40 (number of observations)", fixed = TRUE)
 expect_error(glm_xtx(y ~ x, gaussian, d, offset = cbind(z, z)),
-             "number of offsets is 80 should equal 40 (number of observations)", fixed = TRUE)
+             "number of offsets is 80, should equal 40 (number of observations)", fixed = TRUE)
 expect_error(lm_xtx(y ~ x | id, d, offset = cbind(z, z)),
-             "number of offsets is 80 should equal 40 (number of observations)", fixed = TRUE)
+             "number of offsets is 80, should equal 40 (number of observations)", fixed = TRUE)
 expect_error(glm_xtx(k ~ x | id, poisson, d, offset = cbind(z, z)),
-             "number of offsets is 80 should equal 40 (number of observations)", fixed = TRUE)
+             "number of offsets is 80, should equal 40 (number of observations)", fixed = TRUE)
 expect_error(lm_xtx(y ~ x, con, table = "d", offset = cbind(z, z)),
              "number of offsets is 80, should equal 40 (number of observations)", fixed = TRUE)
 expect_error(lm_xtx(y ~ x + offset(cbind(z, z)), con, table = "d"),
@@ -453,23 +442,23 @@ expect_error(lm_xtx(y ~ x, d, subset = x > 0, offset = cbind(z, z)),
              sprintf("number of offsets is %d, should equal %d (number of observations)",
                      2L * sum(d$x > 0), sum(d$x > 0)), fixed = TRUE)
 expect_error(glm_xtx(y ~ x, gaussian, con, table = "d", offset = cbind(z, z)),
-             "number of offsets is 80 should equal 40 (number of observations)", fixed = TRUE)
+             "number of offsets is 80, should equal 40 (number of observations)", fixed = TRUE)
 expect_error(lm_xtx(y ~ x | id, con, table = "d", offset = cbind(z, z)),
-             "number of offsets is 80 should equal 40 (number of observations)", fixed = TRUE)
+             "number of offsets is 80, should equal 40 (number of observations)", fixed = TRUE)
 expect_error(glm_xtx(k ~ x | id, poisson, con, table = "d", offset = cbind(z, z)),
-             "number of offsets is 80 should equal 40 (number of observations)", fixed = TRUE)
+             "number of offsets is 80, should equal 40 (number of observations)", fixed = TRUE)
 expect_error(glm_xtx(cbind(b1, fails) ~ x, binomial, con, table = "d", offset = cbind(z, z)),
-             "number of offsets is 80 should equal 40 (number of observations)", fixed = TRUE)
+             "number of offsets is 80, should equal 40 (number of observations)", fixed = TRUE)
 expect_error(lm_xtx(y ~ x, d, offset = cbind(z, z), weights = ch),
              "'weights' must be a numeric vector", fixed = TRUE)
 expect_error(glm_xtx(y ~ x, gaussian, d, offset = cbind(z, z), weights = ch),
              "'weights' must be a numeric vector", fixed = TRUE)
 expect_error(glm_xtx(cbind(b1, fails, k) ~ x, binomial, d, offset = cbind(z, z)),
-             "number of offsets is 80 should equal 40 (number of observations)", fixed = TRUE)
+             "number of offsets is 80, should equal 40 (number of observations)", fixed = TRUE)
 expect_error(lm_xtx(ch ~ x, d, offset = cbind(z, z)),
              "The response must be numeric.", fixed = TRUE)
 expect_error(lm_xtx(ch ~ x | id, d, offset = cbind(z, z)),
-             "number of offsets is 80 should equal 40 (number of observations)", fixed = TRUE)
+             "The response must be numeric.", fixed = TRUE)
 expect_error(lm_xtx(y ~ x, d, weights = wneg, offset = cbind(z, z)),
              "number of offsets is 80, should equal 40 (number of observations)", fixed = TRUE)
 expect_inherits(lm_xtx(y ~ x, d, na.action = na.exclude), "xtx_lm")
@@ -566,11 +555,12 @@ for (src in list(list(d3), list(con, table = "d3"))) {
     expect_error(fit(glm_xtx, dt ~ x, gaussian), "The response must be numeric, logical or a factor.", fixed = TRUE)
     expect_error(fit(glm_xtx, k ~ x, poisson, weights = quote(lg)), "'weights' must be a numeric vector", fixed = TRUE)
     expect_error(fit(glm_xtx, k ~ x | id, poisson, offset = quote(ch)), "'offset' must be numeric", fixed = TRUE)
-    ## (the response of an FE fit or a GLM after the length of the offset)
+    ## (the response of a linear model before the length of the offset, that
+    ## of a GLM after it)
     expect_error(suppressMessages(fit(lm_xtx, ch ~ x | id, offset = quote(cbind(z, z)))),
-                 "number of offsets is 80 should equal 40 (number of observations)", fixed = TRUE)
+                 "The response must be numeric.", fixed = TRUE)
     expect_error(suppressMessages(fit(glm_xtx, cbind(b1, fails, k) ~ x, binomial, offset = quote(cbind(z, z)))),
-                 "number of offsets is 80 should equal 40 (number of observations)", fixed = TRUE)
+                 "number of offsets is 80, should equal 40 (number of observations)", fixed = TRUE)
 }
 expect_inherits(lm_xtx(lg ~ x, d3), "xtx_lm")
 expect_inherits(lm_xtx(lg ~ x, con, table = "d3"), "xtx_lm")
@@ -578,12 +568,10 @@ expect_inherits(lm_xtx(lg ~ x, con, table = "d3"), "xtx_lm")
 expect_equal(coef(glm_xtx(cbind(b1) ~ x, binomial, con, table = "d")), coef(glm_xtx(cbind(b1) ~ x, binomial, d)))
 expect_equal(coef(glm_xtx(cbind(b1) ~ x, binomial, d)), coef(glm(b1 ~ x, binomial, d)))
 
-# Missing weights on a GLM design: one message in both modes (glm() has
-# none: the GLM's error for weights that are not finite)
+# Missing or infinite weights on a design matrix (no rows are dropped)
 Dm <- design_matrix(~ x, d)
-Dr <- design_matrix(~ x, con, table = "d")
-expect_error(glm_xtx(Dm, gaussian, y = d$y, weights = d$wna), "NA/NaN/Inf in 'weights'", fixed = TRUE)
-expect_error(glm_xtx(Dr, gaussian, y = "y", weights = wna), "NA/NaN/Inf in 'weights'", fixed = TRUE)
+expect_error(glm_xtx(Dm, gaussian, y = d$y, weights = d$wna), "missing or negative weights not allowed", fixed = TRUE)
+expect_error(lm_xtx(Dm, y = d$y, weights = d$wna), "missing or negative weights not allowed", fixed = TRUE)
 expect_error(glm_xtx(Dm, gaussian, y = d$y, weights = replace(d$w, 5, Inf)), "NA/NaN/Inf in 'weights'",
              fixed = TRUE)
 
@@ -694,20 +682,22 @@ fw_r <- suppressMessages(lm_xtx(fo_lm, con, table = "d", weights = wloc * 2))
 expect_equal(coef(fw_m), coef(fw_r))
 expect_equal(coef(fw_m), coef(lm(y ~ x, d, weights = w)))
 
-# Designs as first argument: the same checks, in the same order (checks.R),
-# for lm and glm, in memory and remotely
-Dm <- design_matrix(y ~ x, d)
+# A design matrix as first argument: the same checks, in the same order
+# (checks.R), for lm and glm; a remote design is not fitted directly
+D <- design_matrix(y ~ x, d)
+expect_error(lm_xtx(D, data = d, compress = "no"),
+             "With a design matrix, give the response as `y`; `data`, `subset`, `na.action` and `contrasts` do not apply.", fixed = TRUE)
+expect_error(glm_xtx(D, gaussian, data = d, compress = "no"),
+             "With a design matrix, give the response as `y`; `data`, `na.action` and `contrasts` do not apply.", fixed = TRUE)
+expect_error(glm_xtx(D, gaussian, foo = nosuch, compress = "no"),
+             "Unknown arguments: foo", fixed = TRUE)
+expect_error(lm_xtx(D, vcov = "hc1", compress = "no"),
+             "`vcov` other than \"iid\" requires fixed effects (y ~ x | fe).", fixed = TRUE)
+expect_error(glm_xtx(D, gaussian, vcov = "hc1", compress = "no"),
+             "`vcov` other than \"iid\" requires fixed effects (y ~ x | fe).", fixed = TRUE)
+expect_error(lm_xtx(D, y = d$y, tol = -1), "tol")
 Dr <- design_matrix(y ~ x, con, table = "d")
-for (D in list(Dm, Dr)) {
-    expect_error(lm_xtx(D, data = d, compress = "no"),
-                 "With a design matrix, give the response as `y`; `data`, `subset`, `na.action` and `contrasts` do not apply.", fixed = TRUE)
-    expect_error(glm_xtx(D, gaussian, data = d, compress = "no"),
-                 "With a design matrix, give the response as `y`; `data`, `na.action` and `contrasts` do not apply.", fixed = TRUE)
-    expect_error(glm_xtx(D, gaussian, foo = nosuch, compress = "no"),
-                 "Unknown arguments: foo", fixed = TRUE)
-    expect_error(lm_xtx(D, vcov = "hc1", compress = "no"),
-                 "`vcov` other than \"iid\" requires fixed effects (y ~ x | fe).", fixed = TRUE)
-    expect_error(glm_xtx(D, gaussian, vcov = "hc1", compress = "no"),
-                 "`vcov` other than \"iid\" requires fixed effects (y ~ x | fe).", fixed = TRUE)
-    expect_error(lm_xtx(D, y = d$y, tol = -1), "tol")
-}
+remote_design <- "A remote design is not fitted directly: give a formula and the remote data, as in lm_xtx(y ~ x, con, table = \"t\")."
+expect_error(lm_xtx(Dr), remote_design, fixed = TRUE)
+expect_error(lm_xtx(Dr, y = "y", weights = wneg), remote_design, fixed = TRUE)
+expect_error(glm_xtx(Dr, binomial, y = "b1"), remote_design, fixed = TRUE)

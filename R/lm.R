@@ -75,9 +75,9 @@
 #' for the rows kept (`predict.lm()` would recycle them).
 #'
 #' **Remote data.** `lm_xtx()` also fits remote data (a DuckDB table or
-#' query, or Parquet files) and remote designs, with the same arguments and
-#' methods; see the *Linear models* section of [remote_fits] for how, and
-#' for the differences from in-memory fits.
+#' query, or Parquet files), with the same arguments and methods; see the
+#' *Linear models* section of [remote_fits] for how, and for the differences
+#' from in-memory fits.
 #'
 #' @param formula A model formula, as in [stats::lm()], or a
 #'   [xtx::design_matrix()] (then give the response as `y`).
@@ -88,12 +88,10 @@
 #'   value per row, and `data`, `subset`, `na.action` and `contrasts` do not
 #'   apply. `data` can also be remote (a DuckDB connection with `table` or
 #'   `sql`, or Parquet paths; see [xtx::design_remote]); `weights`, `offset` and
-#'   `subset` are then columns, `DBI::SQL()` or R expressions with a SQL
-#'   translation, as `y`, `weights` and `offset` with a remote design.
+#'   `subset` are then columns, `DBI::SQL()` or R expressions over the
+#'   columns (see [remote_fits]).
 #' @param y With a design matrix as first argument, the numeric response,
-#'   one value per row. With a remote design (see [xtx::design_remote]), a
-#'   column, `DBI::SQL()` or R expression over its data (default: the
-#'   response of its formula).
+#'   one value per row.
 #' @param compress `"auto"`, `TRUE` or `FALSE`: fit on the sufficient
 #'   statistics of rows that share a design pattern (see Details).
 #' @param tol In `lm_xtx()`, the tolerance for
@@ -137,22 +135,23 @@ lm_xtx <- function(formula, data, subset, weights, na.action, offset,
                    contrasts = NULL, compress = "auto", tol = 1e-07,
                    model = TRUE, y = NULL, vcov = "iid", fixef.rm = "singleton", ...) {
     ## argument checks (checks.R)
-    design <- inherits(formula, c("xtx_matrix", "xtx_remote"))
+    design <- xf_is_design(formula)
     fe <- !design && xf_fe_has_bar(formula)
     xf_check_call(design, c(data = !missing(data), subset = !missing(subset), na.action = !missing(na.action),
                             contrasts = !is.null(contrasts)), y, ...)
     if (!design && !missing(na.action)) xf_check_na(na.action, fe)
     xf_check_fit_args(compress, model, tol, vcov, fe = fe, subset = !missing(subset))
+    cl <- match.call()
+    data <- if (missing(data)) NULL else data
     ## fixed effects (fe.R)
     if (fe)
-        return(xf_fe_lm(match.call(), parent.frame(), formula, contrasts, compress, tol, missing(tol),
-                        model, vcov, fixef.rm, xf_dots(...)))
-    cl <- match.call()
-    ## the design and columns of a data frame, remote data, a design matrix
-    ## or a remote design (remote_fit.R)
-    P <- xf_problem(cl, parent.frame(), formula, if (missing(data)) NULL else data, contrasts, xf_dots(...),
-                        frame = environment())
-    fit <- xf_lm(P$x, P$y, P$w, P$off, compress, tol, intercept = P$intercept)
+        return(xf_fe_lm(cl, parent.frame(), formula, data, contrasts, compress, tol, missing(tol), model, vcov,
+                        fixef.rm, xf_dots(...)))
+    ## the design and the columns of a data frame, remote data or a design
+    ## matrix (problem.R)
+    P <- xf_problem(cl, parent.frame(), formula, data, contrasts, xf_dots(...), frame = environment())
+    cols <- P$cols
+    fit <- xf_lm(P$x, cols$y, cols$w, cols$off, compress, tol, intercept = P$intercept)
     fit$call <- cl
     fit$terms <- P$terms
     fit$contrasts <- P$contrasts
@@ -162,36 +161,39 @@ lm_xtx <- function(formula, data, subset, weights, na.action, offset,
     fit$env <- P$env
     fit$method <- if (inherits(P$x, "xtx_remote")) { if (fit$compressed) "patterns" else "SQL moments" }
     ## (the data of a remote fit or a fit on a design: always kept)
-    if (model || is.null(P$frame)) fit$data <- list(design = P$x, y = P$y, weights = P$w, offset = P$off)
+    if (model || is.null(P$frame)) fit$data <- list(design = P$x, y = cols$y, weights = cols$w, offset = cols$off)
     if (model) fit$model <- P$frame
     fit
 }
 
-## Response minus offset, and checks of the response, weights and offset,
-## as lm.wfit() makes them, in one pass (one query remotely). Columns:
-## numeric vectors in memory, remote columns (design_column()).
+## The error of a weight that is missing or negative, for every kind of
+## fit, in memory and remotely (also that of xtx::design_frame() on remote
+## data); a weight that is infinite is "NA/NaN/Inf in 'weights'".
+xf_weights_msg <- "missing or negative weights not allowed"
+
+## The checks of the response, weights and offset, as lm.wfit() makes them,
+## and the sums a fit needs, in one pass (one query remotely): list(z, the
+## response minus the offset; nobs, the number of observations: the rows
+## with a weight that is not zero; sumlogw, the sum of their log weights).
+## Columns: numeric vectors in memory, remote columns (design_column()).
 xf_check <- function(n, y, weights, offset) {
     if (n == 0L) stop("0 (non-NA) cases", call. = FALSE)
     z <- if (is.null(offset)) y else y - offset
     w <- weights
-    ## (logical columns that are never NA count their TRUE rows; w != 0
-    ## is read only once no weight is missing)
+    weighted <- !is.null(w)
+    ## (logical columns that are never NA count their TRUE rows; the last
+    ## two are read only once no weight is missing or negative: a negative
+    ## weight is an error, without the warning of its logarithm before it)
     s <- unname(col_sums(!is.finite(z),
-                         if (!is.null(w)) !(!is.na(w) & w >= 0) else 0,
-                         if (!is.null(w)) is.infinite(w) else 0,
-                         if (!is.null(w)) w != 0 else 1))
+                         if (weighted) !(!is.na(w) & w >= 0) else 0,
+                         if (weighted) is.infinite(w) else 0,
+                         if (weighted) w != 0 else 1,
+                         if (weighted) col_ifelse(w != 0, suppressWarnings(log(w)), 0) else 0))
     if (s[1L] > 0) stop("NA/NaN/Inf in 'y'", call. = FALSE)
-    if (s[2L] > 0) stop("missing or negative weights not allowed", call. = FALSE)
+    if (s[2L] > 0) stop(xf_weights_msg, call. = FALSE)
     if (s[3L] > 0) stop("NA/NaN/Inf in 'weights'", call. = FALSE)
     if (s[4L] == 0) stop("0 (non-NA) cases", call. = FALSE)
-    z
-}
-
-## Number of observations (non-zero weights) and sum of the log weights.
-xf_wstats <- function(n, weights) {
-    if (is.null(weights)) return(list(nobs = n, sumlogw = 0))
-    s <- unname(col_sums(weights != 0, col_ifelse(weights != 0, log(weights), 0)))
-    list(nobs = s[1L], sumlogw = s[2L])
+    list(z = z, nobs = if (weighted) s[4L] else n, sumlogw = if (weighted) s[5L] else 0)
 }
 
 ## The patterns of a fit (design_patterns() on the columns of x, already
@@ -209,12 +211,12 @@ xf_patterns <- function(x, z, w, compress, keys = NULL, fit = "lm") {
 xf_lm <- function(x, y, weights = NULL, offset = NULL, compress = "auto",
                      tol = 1e-07, intercept = TRUE) {
     n <- nrow(x)
-    z <- xf_check(n, y, weights, offset)
-    st <- xf_wstats(n, weights)
-    nobs <- st$nobs
+    ck <- xf_check(n, y, weights, offset)
+    z <- ck$z
+    nobs <- ck$nobs
     ## integers, as in lm() (remote counts are doubles)
     if (is.double(nobs) && nobs < .Machine$integer.max) nobs <- as.integer(nobs)
-    sumlogw <- st$sumlogw
+    sumlogw <- ck$sumlogw
     g <- xf_patterns(x, z, weights, compress)
     if (!is.null(g)) {
         xs <- g$x

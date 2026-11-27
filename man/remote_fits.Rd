@@ -5,16 +5,16 @@
 \title{Fitting models on remote data}
 \description{
 \code{\link[=lm_xtx]{lm_xtx()}} and \code{\link[=glm_xtx]{glm_xtx()}} fit remote data (a DuckDB table or query, or
-Parquet files; see \link[xtx:design_remote]{xtx::design_remote}) and remote designs with the same
-arguments and methods as data in memory. The data stay in the database:
-the fits run on the remote products of 'xtx'.
+Parquet files; see \link[xtx:design_remote]{xtx::design_remote}) with the same arguments and
+methods as data in memory. The data stay in the database: the fits run on
+the remote products of 'xtx'. A fit takes the remote data and a formula;
+a remote design made with \code{\link[xtx:design_matrix]{xtx::design_matrix()}} is not fitted directly.
 }
 \section{Linear models}{
 
 \code{\link[=lm_xtx]{lm_xtx()}} works on remote data as on a data frame:
-\code{lm_xtx(y ~ x + f, con, table = "flights", weights = w, subset = year > 2000)},
-or on a remote design: \code{lm_xtx(D, y = "col", weights = "w")}.
-\code{weights}, \code{offset}, \code{subset} and \code{y} are column names (strings or bare
+\code{lm_xtx(y ~ x + f, con, table = "flights", weights = w, subset = year > 2000)}.
+\code{weights}, \code{offset} and \code{subset} are column names (strings or bare
 names), \code{DBI::SQL()} expressions, or R expressions over the columns, as
 are the response and \code{offset()} terms of the formula. R expressions with
 a SQL translation (arithmetic as for the SQL engine; for \code{subset}, also
@@ -86,9 +86,8 @@ its columns, which every table keeps.
 \code{\link[=glm_xtx]{glm_xtx()}} accepts remote data like \code{\link[=lm_xtx]{lm_xtx()}}:
 \code{glm_xtx(y ~ x + f, binomial, con, table = "d", weights = w, offset = log(e))},
 with \code{weights} and \code{offset} column names, \code{DBI::SQL()} or R expressions
-over the columns, \code{offset()} terms in the formula, and a remote design
-with \code{y} naming the response column (two columns for successes and
-failures). The fit is the same code as in memory, on the remote methods
+over the columns, and \code{offset()} terms in the formula. The fit is the
+same code as in memory, on the remote methods
 of the products: with few design patterns (see \emph{Compression} in
 \link[xtx:design_remote]{xtx::design_remote}), the
 iterations run on the patterns; otherwise each iteration computes its
