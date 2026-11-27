@@ -1,11 +1,11 @@
-## GLM families as functions of columns (column_family()): the links,
+## GLM families as functions of columns (xf_column_family()): the links,
 ## variances, deviance residuals and starting values of R's family objects,
 ## computed on numeric vectors in memory and in SQL remotely, with the same
 ## code.
 
 xf_glm_link_names <- c("identity", "log", "logit", "probit", "cloglog", "cauchit", "inverse", "sqrt", "1/mu^2")
 
-## What column_family() supports (and so glm_xtx() of xtx.fit): the
+## What xf_column_family() supports (and so glm_xtx()): the
 ## families of stats and quasi() with five variances, and the standard
 ## links. Returns the description used by the column functions and the
 ## checks.
@@ -15,7 +15,7 @@ xf_glm_kind <- function(family) {
     ok_fam <- c("gaussian", "binomial", "poisson", "Gamma", "inverse.gaussian",
                 "quasibinomial", "quasipoisson", "quasi")
     if (!isTRUE(fam %in% ok_fam) || !isTRUE(link %in% xf_glm_link_names))
-        stop(sprintf("column_family() supports the families %s and the links %s (family `%s`, link `%s`).",
+        stop(sprintf("glm_xtx() supports the families %s and the links %s (family `%s`, link `%s`).",
                      paste(ok_fam, collapse = ", "), paste(xf_glm_link_names, collapse = ", "),
                      format(fam), format(link)), call. = FALSE)
     k <- switch(fam,
@@ -32,7 +32,7 @@ xf_glm_kind <- function(family) {
                                mu = list(devk = "poisson", init = "y01", var = "mu", validmu = "positive_nf"),
                                "mu^2" = list(devk = "qgamma", init = "y01", var = "mu^2", validmu = "positive_nf"),
                                "mu^3" = list(devk = "invgauss", init = "y01", var = "mu^3", validmu = "positive_nf"),
-                               stop(sprintf("column_family() does not support quasi(variance = \"%s\").", family$varfun),
+                               stop(sprintf("glm_xtx() does not support quasi(variance = \"%s\").", family$varfun),
                                     call. = FALSE)))
     k$family <- fam
     k$link <- link
@@ -51,10 +51,10 @@ xf_glm_cf <- function(k) {
     ## greatest()/least() remotely, qpr8): eta is never NA or NaN where they
     ## are used. In the fit, eta = X beta + offset over the kept rows, with X,
     ## offset and the coefficients finite (checked: "NA/NaN/Inf in 'x'",
-    ## xf_glm_checks() of xtx.fit, xf_glm_loop() of xtx.fit stops at non-finite coefficients, a
+    ## xf_glm_checks(), xf_glm_loop() stops at non-finite coefficients, a
     ## non-finite `start` is refused by xf_mult()); in fitted()
     ## and residuals() it is that of the fit's rows; predict() applies the
-    ## inverse link only where eta is present (xf_glm_response() of xtx.fit). On finite
+    ## inverse link only where eta is present (xf_glm_response()). On finite
     ## (or infinite) eta, exp(), dnorm(), pnorm() and the like are never NA
     ## or NaN either.
     link <- switch(k$link,
@@ -98,7 +98,7 @@ xf_glm_cf <- function(k) {
         ## (fast ln where mu > 0 by construction, qpr8: the logit, probit,
         ## cloglog and cauchit links clamp mu into [eps, 1 - eps] (logit:
         ## |eta| <= 30), the log link to mu >= eps; y is finite on the
-        ## fit's rows: xf_glm_checks() of xtx.fit)
+        ## fit's rows: xf_glm_checks())
         binomial = if (k$link %in% c("logit", "probit", "cloglog", "cauchit"))
                        function(y, m, w) xf_c_binomial_dev(y, m, w, positive = TRUE) else xf_c_binomial_dev,
         poisson = if (k$link == "log") function(y, m, w) xf_c_poisson_dev(y, m, w, positive = TRUE)
@@ -118,7 +118,7 @@ xf_glm_cf <- function(k) {
         binomial = function(y, w, n, cb) if (cb) (n * y + 0.5) / (n + 1) else (w * y + 0.5) / (w + 1),
         poisson = function(y, w, n, cb) y + 0.1,
         y01 = function(y, w, n, cb) y + 0.1 * xf_count(y == 0),
-        ## (y is finite: xf_glm_checks() of xtx.fit; fast clamps, see the links above)
+        ## (y is finite: xf_glm_checks(); fast clamps, see the links above)
         clamp = function(y, w, n, cb) xf_pmax(0.001, xf_pmin(0.999, y)))
     ## (never NA: each check starts with is.finite() or !is.na(), FALSE where
     ## the value is missing; remotely flagged as never NULL, so that its
@@ -150,65 +150,35 @@ xf_glm_mu_eta <- function(cf, eta, mu) {
 }
 
 
-#' GLM families as functions of columns
-#'
-#' `column_family()` describes a family object of [stats::family] by
-#' functions of columns: numeric vectors in memory, [xtx::design_column()]s of a
-#' remote design (SQL expressions, evaluated in the database). In memory the
-#' values are those of R's family object, to the last bit; remotely the same
-#' arithmetic in SQL. This is how [glm_xtx()] runs one IRLS code on both
-#' backends.
-#'
-#' The families of [stats::family] are supported: `binomial`, `poisson`,
-#' `gaussian`, `Gamma`, `inverse.gaussian`, `quasibinomial`, `quasipoisson`
-#' and `quasi` (with variance `"constant"`, `"mu(1-mu)"`, `"mu"`, `"mu^2"` or
-#' `"mu^3"`), with the links `identity`, `log`, `logit`, `probit`,
-#' `cloglog`, `cauchit`, `inverse`, `sqrt` and `1/mu^2`; other families are an
-#' error.
-#'
-#' Names may change before the first release.
-#'
-#' @param family A family object, a family function or its name (as in
-#'   [stats::glm()]).
-#' @return An object of class `xtx_column_family`, a list with
-#' \describe{
-#'   \item{`family`, `link`}{The names of the family and the link.}
-#'   \item{`binomial`}{Whether the family is binomial or quasibinomial.}
-#'   \item{`aic`}{The family whose AIC applies (`"none"` for quasi families).}
-#'   \item{`linkfun(mu)`, `linkinv(eta)`, `mu.eta(eta)`, `variance(mu)`}{As in
-#'     the family object, on columns (the inverse links clamp as R does).}
-#'   \item{`mu_eta(eta, mu)`}{`mu.eta(eta)` at `mu = linkinv(eta)` (for the
-#'     log link, `mu` itself).}
-#'   \item{`valid(eta, mu)`}{A logical column, never `NA`: where `eta` and
-#'     `mu` are valid (`validmu()` and `valideta()`), or `NULL` when every
-#'     value is.}
-#'   \item{`boundary(mu)`}{For `binomial` and `poisson`, a column that counts
-#'     (`TRUE`/1) the fitted values numerically at the boundary (`glm.fit()`'s
-#'     "fitted probabilities numerically 0 or 1" and "fitted rates numerically
-#'     0"), never `NA`; `NULL` for the other families.}
-#'   \item{`dev(y, mu, w)`}{The deviance residuals, as `dev.resids()`.}
-#'   \item{`sat(y)`}{The part of the deviance residuals that does not depend
-#'     on `mu`, per unit of weight (`NULL` for the Gaussian): `dev(y, mu, w) =
-#'     w (sat(y) + a part linear in y)`, which makes the deviance of rows that
-#'     share `mu` that of their weighted mean response plus a constant.}
-#'   \item{`mustart(y, w, n, cbind)`}{The starting values of `initialize`
-#'     (`n` the trials of a binomial response, `cbind` whether it had two
-#'     columns).}
-#'   \item{`loglik(y, mu, w, m, disp)`}{The weighted log densities of the AIC
-#'     (binomial: `m` the trials; Gamma: `disp` the dispersion; other
-#'     families: zero).}
-#' }
-#' @examples
-#' cf <- column_family(binomial("probit"))
-#' eta <- c(-1, 0, 2)
-#' all.equal(cf$linkinv(eta), binomial("probit")$linkinv(eta))
-#' all.equal(cf$dev(c(0, 1, 1), cf$linkinv(eta), 1),
-#'           binomial("probit")$dev.resids(c(0, 1, 1), cf$linkinv(eta), 1))
-#' @noRd
-column_family <- function(family) {
-    if (is.character(family)) family <- get(family, mode = "function", envir = parent.frame())
-    if (is.function(family)) family <- family()
-    if (!is.list(family) || is.null(family$family)) stop("'family' not recognized", call. = FALSE)
+## A family object of stats::family as functions of columns: numeric vectors
+## in memory, xtx::design_column()s of a remote design (SQL expressions,
+## evaluated in the database). This is how glm_xtx() runs one IRLS code on
+## both backends. `family`: a family object.
+##
+## Returns the description of xf_glm_kind() (`family`, `link`, `binomial`,
+## `aic`: the family whose AIC applies, "none" for quasi families) and the
+## functions
+##  * linkfun(mu), linkinv(eta), mu.eta(eta), variance(mu): as in the family
+##    object, on columns (the inverse links clamp as R does);
+##  * mu_eta(eta, mu): mu.eta(eta) at mu = linkinv(eta) (for the log link,
+##    mu itself);
+##  * valid(eta, mu): a logical column, never NA: where eta and mu are valid
+##    (validmu() and valideta()), or NULL when every value is;
+##  * boundary(mu): for binomial and poisson, a column that counts the
+##    fitted values numerically at the boundary (glm.fit()'s "fitted
+##    probabilities numerically 0 or 1" and "fitted rates numerically 0"),
+##    never NA; NULL for the other families;
+##  * dev(y, mu, w): the deviance residuals, as dev.resids();
+##  * sat(y): the part of the deviance residuals that does not depend on mu,
+##    per unit of weight (NULL for the Gaussian): dev(y, mu, w) = w (sat(y) +
+##    a part linear in y), which makes the deviance of rows that share mu
+##    that of their weighted mean response plus a constant;
+##  * mustart(y, w, n, cbind): the starting values of `initialize` (n the
+##    trials of a binomial response, cbind whether it had two columns);
+##  * loglik(y, mu, w, m, disp): the weighted log densities of the AIC
+##    (binomial: m the trials; Gamma: disp the dispersion; other families:
+##    zero).
+xf_column_family <- function(family) {
     k <- xf_glm_kind(family)
     cf <- xf_glm_cf(k)
     cf$mu_eta <- function(eta, mu) xf_glm_mu_eta(cf, eta, mu)
@@ -222,16 +192,7 @@ column_family <- function(family) {
             },
             0 * y)
     }
-    structure(c(k, cf), class = "xtx_column_family")
-}
-
-#' @noRd
-#' @param x A `xtx_column_family`.
-#' @param ... Not used.
-#' @export
-print.xtx_column_family <- function(x, ...) {
-    cat(sprintf("<column_family: %s, link %s>\n", x$family, x$link))
-    invisible(x)
+    c(k, cf)
 }
 
 ## The column flagged as never NULL (remotely; the caller knows it is not).

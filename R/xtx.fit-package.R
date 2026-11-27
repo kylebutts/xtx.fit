@@ -35,7 +35,7 @@ NULL
 ## a column of a remote design
 xf_is_column <- function(x) inherits(x, "xtx_column")
 
-## a grouping as integer codes (those of design_absorb_rows())
+## a grouping as integer codes (those of xf_fe_rows())
 xf_is_codes <- function(x) inherits(x, "xtx_codes")
 
 ## a plain double vector: the kernels read it directly, without coercion

@@ -1,82 +1,57 @@
-## The input stage of the fits (design_problem()): a formula and a data frame
+## The input stage of the fits (xf_problem()): a formula and a data frame
 ## or remote data, a design matrix or a remote design, turned into the
 ## design of the rows used and the response, weights, offset and subset as
 ## columns over them (vectors in memory; in SQL remotely, or evaluated in R
 ## into a temporary table: the remote path of xtx::design_frame()), with one code path for
-## linear models, GLMs and fixed effects. Also design_exclude() (na.exclude
-## remotely).
+## linear models, GLMs and fixed effects. Also the na.action of a remote fit
+## with na.exclude (xf_remote_exclude()).
 
-#' The input stage of a fit
-#'
-#' `design_problem()` turns the arguments of a fit (a formula and a data frame
-#' or remote data, a design matrix, or a remote design, with the response,
-#' weights, offset and subset) into the design of the rows used and the
-#' response, weights and offset as columns over those rows: numeric vectors in
-#' memory, [xtx::design_column()]s remotely (expressions with no SQL translation are
-#' evaluated in R, in batches, into a temporary table). One code path serves
-#' [lm_xtx()], [glm_xtx()] and fits with fixed effects: a fitting
-#' function calls it with its matched call and runs the same code on what it
-#' returns, whatever the source of the data.
-#'
-#' The sources:
-#' * a formula and a data frame: a model frame, as [lm()] and [glm()] build
-#'   it (`subset`, `weights`, `na.action` and `offset` of the call evaluated
-#'   as [model.frame()] evaluates them);
-#' * a formula and remote data (a DuckDB connection, with `table` or `sql` in
-#'   `dots`, or Parquet paths): a remote design of the rows where no model
-#'   variable, argument or `fe`/`cluster` variable is missing;
-#' * a design matrix, with `y`, `weights` and `offset` vectors (taken from
-#'   `frame`);
-#' * a remote design, with `y`, `weights` and `offset` columns or expressions
-#'   over its data.
-#'
-#' Messages are those of [lm()] (a numeric response, no `fe`) or [glm()]
-#' (otherwise), in memory and remotely alike.
-#'
-#' Names may change before the first release.
-#'
-#' @param call The matched call of the fit ([match.call()]): `weights`,
-#'   `offset`, `subset`, `na.action` and `y` are taken from it, unevaluated.
-#' @param env The environment of the call (the fit's [parent.frame()]).
-#' @param formula A model formula (with fixed effects, the formula of the
-#'   main terms), a design matrix or a remote design.
-#' @param data A data frame, remote data, or `NULL`.
-#' @param contrasts As in [stats::model.matrix()].
-#' @param dots The arguments of remote data given in `...` of the fit
-#'   (`table`, `sql`, `engine`, `chunk_size`), as a named list; other names
-#'   are an error ("Unknown arguments").
-#' @param family `NULL` for a numeric response (a linear model), or a
-#'   `column_family()`: the response is then taken as [glm()] takes it (a
-#'   factor, a two-column matrix of successes and failures), and its columns
-#'   are returned as `cols`.
-#' @param fe `NULL`, or a named list of character vectors: the variables of
-#'   each fixed effect (several for an interaction). Rows with a missing value
-#'   in them are dropped, and their values over the rows are returned as
-#'   `keys` (for `design_absorb_rows()`).
-#' @param cluster `NULL`, or the name of a cluster variable (as `fe`).
-#' @param frame The fit's own environment ([environment()]), from which the
-#'   vectors given with a design matrix are taken.
-#' @return A list of class `xtx_problem`: `x` (the design of the rows used),
-#'   `y`, `w` and `off` (the response, weights and offset, or `NULL`), `cols`
-#'   (with `family`: the response columns as [glm()]'s `initialize` sees
-#'   them: `y`, `w`, `n` (trials), `off`, `cbind`, `a`, `b`, `weighted`,
-#'   `y0`), `keys` (with `fe`), `frame` (the model frame, in memory),
-#'   `na.action`, `exclude` (remotely, `na.exclude`), `rows`, `nall` (the
-#'   number of rows used), `terms`, `formula`, `contrasts`, `xlevels`, `env`
-#'   (the formula's environment), `intercept`, `offset_call` (the `offset`
-#'   argument as given), `design` (whether the first argument was a design),
-#'   `fe` and `cluster`.
-#' @examples
-#' d <- data.frame(y = rnorm(20), x = rnorm(20), w = runif(20))
-#' fit <- function(formula, data, weights, ...) {
-#'     design_problem(match.call(), parent.frame(), formula, data)
-#' }
-#' P <- fit(y ~ x, d, weights = w)
-#' dim(P$x)
-#' all.equal(P$w, d$w)
-#' @noRd
-design_problem <- function(call, env, formula, data = NULL, contrasts = NULL, dots = list(), family = NULL,
-                           fe = NULL, cluster = NULL, frame = NULL) {
+## xf_problem() turns the arguments of a fit into the design of the rows
+## used and the response, weights and offset as columns over those rows:
+## numeric vectors in memory, xtx::design_column()s remotely (expressions
+## with no SQL translation are evaluated in R, in batches, into a temporary
+## table). A fitting function calls it with its matched call and runs the
+## same code on what it returns, whatever the source of the data:
+##  * a formula and a data frame: a model frame, as lm() and glm() build it
+##    (`subset`, `weights`, `na.action` and `offset` of the call evaluated
+##    as model.frame() evaluates them);
+##  * a formula and remote data (a DuckDB connection, with `table` or `sql`
+##    in `dots`, or Parquet paths): a remote design of the rows where no
+##    model variable, argument or `fe`/`cluster` variable is missing;
+##  * a design matrix, with `y`, `weights` and `offset` vectors (taken from
+##    `frame`);
+##  * a remote design, with `y`, `weights` and `offset` columns or
+##    expressions over its data.
+## Messages are those of lm() (a numeric response, no `fe`) or glm()
+## (otherwise), in memory and remotely alike.
+##
+## Arguments: `call`, the matched call of the fit (`weights`, `offset`,
+## `subset`, `na.action` and `y` are taken from it, unevaluated); `env`, the
+## environment of the call; `formula`, a model formula (with fixed effects,
+## that of the main terms), a design matrix or a remote design; `data`, a
+## data frame, remote data or NULL; `contrasts`, as in model.matrix();
+## `dots`, the arguments of remote data given in `...` of the fit
+## (xf_remote_keys; other names are an error); `family`, NULL for a numeric
+## response (a linear model) or a xf_column_family() (the response is then
+## taken as glm() takes it, and its columns returned as `cols`); `fe`, NULL
+## or a named list of character vectors, the variables of each fixed effect
+## (rows with a missing value in them are dropped, and their values over the
+## rows returned as `keys`, for xf_fe_rows()); `cluster`, NULL or the name of
+## a cluster variable (as `fe`); `frame`, the fit's own environment, from
+## which the vectors given with a design matrix are taken.
+##
+## Returns a list: `x` (the design of the rows used), `y`, `w` and `off`
+## (the response, weights and offset, or NULL), `cols` (with `family`: the
+## response columns as glm()'s `initialize` sees them: `y`, `w`, `n`
+## (trials), `off`, `cbind`, `a`, `b`, `weighted`, `y0`), `keys` (with
+## `fe`), `frame` (the model frame, in memory), `na.action`, `exclude`
+## (remotely, na.exclude), `rows`, `nall` (the number of rows used),
+## `terms`, `formula`, `contrasts`, `xlevels`, `env` (the formula's
+## environment), `intercept`, `offset_call` (the `offset` argument as
+## given), `design` (whether the first argument was a design), `fe` and
+## `cluster`.
+xf_problem <- function(call, env, formula, data = NULL, contrasts = NULL, dots = list(), family = NULL,
+                       fe = NULL, cluster = NULL, frame = NULL) {
     P <- if (inherits(formula, "xtx_matrix")) {
         xf_problem_design(xf_frame_arg(call, frame, "y"), xf_frame_arg(call, frame, "weights"),
                           xf_frame_arg(call, frame, "offset"), formula, family)
@@ -104,7 +79,6 @@ design_problem <- function(call, env, formula, data = NULL, contrasts = NULL, do
     }
     P$fe <- fe
     P$cluster <- cluster
-    class(P) <- "xtx_problem"
     P
 }
 
@@ -386,33 +360,14 @@ xf_fe_keys <- function(x, fe, cluster, data = NULL) {
 }
 
 
-#' na.exclude for remote fits
-#'
-#' `design_exclude()` is the `na.action` of a remote fit with
-#' `na.action = na.exclude`: results on the rows a fit used (remote tables,
-#' [xtx::design_output()]) are padded with the rows of the data that it dropped for
-#' missing values, as [napredict()] and [naresid()] pad vectors in memory. Its
-#' [stats::napredict()] and [stats::naresid()] methods return a temporary view
-#' with the rows of the table and the dropped rows (with `NULL` results);
-#' other values are returned unchanged.
-#'
-#' Names may change before the first release.
-#'
-#' @param x For `design_exclude()`, a remote design: the design of the rows
-#'   the fit could use, over the data (before rows were dropped for other
-#'   reasons). For the methods, a result of a fit: a `xtx_remote_table`, or
-#'   any other value.
-#' @param omit A `xtx_remote_exclude` object.
-#' @param ... Not used.
-#' @return `design_exclude()`: an object of class `xtx_remote_exclude`.
-#'   The methods: a `xtx_remote_table` (the name of a temporary view), or `x`.
-#' @noRd
-design_exclude <- function(x) {
-    if (!inherits(x, "xtx_remote")) stop("`x` must be a remote design.", call. = FALSE)
-    xf_remote_exclude(x)
-}
-
-## (see design_exclude())
+## The na.action of a remote fit with na.exclude: results on the rows a fit
+## used (remote tables, xtx::design_output()) are padded with the rows of
+## the data that it dropped for missing values, as napredict() and naresid()
+## pad vectors in memory. `D`: the remote design of the rows the fit could
+## use, over the data (before rows were dropped for other reasons). Its
+## napredict() and naresid() methods return a temporary view with the rows
+## of the table and the dropped rows (with NULL results); other values are
+## returned unchanged.
 xf_remote_exclude <- function(D) structure(list(design = D), class = "xtx_remote_exclude")
 
 #' @noRd
@@ -483,7 +438,7 @@ xf_glm_mem_cols <- function(Y, w, off, k) {
 
 ## The checks of a fit on a design (no rows dropped): no missing response
 ## or weight, a finite offset. A missing weight has the error of a weight
-## that is not finite ("NA/NaN/Inf in 'weights'", xf_glm_checks() of xtx.fit), in
+## that is not finite ("NA/NaN/Inf in 'weights'", xf_glm_checks()), in
 ## memory as remotely: glm() has no error of its own for it, and lm()'s
 ## "missing or negative weights not allowed" would contradict the GLM's
 ## "negative weights not allowed" for negative weights.

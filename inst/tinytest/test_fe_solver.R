@@ -1,5 +1,5 @@
-# Fits through the solver of the reduced FE system of xtx (design_absorb()
-# and absorb_control(); the solver itself is tested in xtx) on small
+# Fits through the solver of the reduced FE system of xtx (xf_absorb()
+# and xf_fe_control(); the solver itself is tested in xtx) on small
 # replicas of the worker x firm panels of the fixest benchmarks: "simple"
 # (a random firm per row: high mobility, the reduced system near dense,
 # applied matrix-free) and "difficult" (firms assigned round robin: low
@@ -17,8 +17,8 @@ library(xtx)
 library(xtx.fit)
 nf <- asNamespace("xtx.fit")
 ## (the layers of the fits are internal to xtx.fit: reached through its namespace)
-design_absorb <- nf$design_absorb
-absorb_control <- nf$absorb_control
+xf_absorb <- nf$xf_absorb
+xf_fe_control <- nf$xf_fe_control
 remote <- requireNamespace("DBI", quietly = TRUE) && requireNamespace("duckdb", quietly = TRUE)
 
 TOL <- 1e-8

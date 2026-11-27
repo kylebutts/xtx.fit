@@ -5,7 +5,7 @@
 ## remote columns) the primitives of 'xtx', which build SQL remotely. The
 ## fits call these and contain no branch on the backend.
 ##
-## Tests: test_alloc.R (in memory and remote, against the generic code).
+## Tests: test_kernels.R (in memory and remote, against the generic code).
 
 ## The residual and explained sums of squares of a least squares fit, from
 ## the response z, the fitted values f and the weights w (NULL for none):
@@ -30,40 +30,25 @@ xf_c_ls_sums <- function(z, f, w, intercept) {
     c(rss, mss)
 }
 
-#' The working weights and responses of IRLS
-#'
-#' `col_irls_working()` computes, from columns, the working weights and
-#' responses of an iteration of iteratively reweighted least squares, with
-#' the checks of [stats::glm.fit()], in one call: in memory one pass in C
-#' over plain double vectors (the arithmetic of `glm.fit()`, to the last
-#' bit), remotely SQL expressions and one query for the checks. With
-#' `good = W > 0 & me != 0`, the working weights are `W me^2 / v` and the
-#' working responses `(eta - off) + (y - mu) / me` where `good`, 0
-#' elsewhere.
-#'
-#' Names may change before the first release.
-#'
-#' @param W The prior weights.
-#' @param eta The linear predictor (with the offset).
-#' @param mu The fitted means.
-#' @param y The response.
-#' @param off The offset (a column, or a number such as 0).
-#' @param v The variance at `mu`.
-#' @param me `d mu / d eta` at `eta`.
-#' @param table Remotely, store the two columns in a temporary table (for
-#'   columns that many queries read, such as those of a fit with fixed
-#'   effects); otherwise they are computed once in a projection (see
-#'   [xtx::col_compute()]).
-#' @return A list: the working weights, the working responses (columns),
-#'   and the counts of rows where `W > 0` and `v` is missing, `W > 0` and
-#'   `v == 0`, `W > 0` and `me` is missing, `good`, and where a working weight
-#'   or response is not finite.
-#' @examples
-#' cf <- column_family(poisson())
-#' y <- c(0, 2, 5); eta <- log(c(1, 2, 4)); mu <- cf$linkinv(eta)
-#' col_irls_working(1, eta, mu, y, 0, cf$variance(mu), cf$mu_eta(eta, mu))
-#' @noRd
-col_irls_working <- function(W, eta, mu, y, off, v, me, table = FALSE) {
+## The working weights and responses of an iteration of iteratively
+## reweighted least squares, with the checks of glm.fit(), in one call: in
+## memory one pass in C over plain double vectors, remotely SQL expressions
+## and one query for the checks. With good = W > 0 & me != 0, the working
+## weights are W me^2 / v and the working responses (eta - off) + (y - mu) /
+## me where `good`, 0 elsewhere.
+##
+## W: the prior weights; eta: the linear predictor (with the offset); mu:
+## the fitted means; y: the response; off: the offset (a column, or a
+## number such as 0); v: the variance at mu; me: d mu / d eta at eta.
+## `table`: remotely, store the two columns in a temporary table (for
+## columns that many queries read, such as those of a fit with fixed
+## effects); otherwise they are computed once in a projection.
+##
+## Returns a list: the working weights, the working responses (columns),
+## and the counts of rows where W > 0 and v is missing, W > 0 and v == 0,
+## W > 0 and me is missing, `good`, and where a working weight or response
+## is not finite.
+xf_c_irls_working <- function(W, eta, mu, y, off, v, me, table = FALSE) {
     if (xf_plain(W) && xf_plain(eta) && xf_plain(mu) && xf_plain(y) && xf_plain(off) &&
         xf_plain(v) && xf_plain(me)) {
         ## (the kernel checks the lengths: 1 or length(eta))

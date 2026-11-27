@@ -219,15 +219,6 @@ by more than one variable.
 For remote data, the response and \code{weights} are column names,
 \code{DBI::SQL()} or R expressions, as without FE (expressions with no SQL
 translation are evaluated in R, in batches).
-\item Options: \code{xtx.fe_solver} (\code{"auto"}, \code{"dense"}, \code{"pcg"}, or
-\code{"chol"} for a sparse Cholesky factor), \code{xtx.fe_precond}
-(\code{"auto"}, default: incomplete Cholesky when the reduced system is
-formed, Jacobi otherwise; \code{"jacobi"}; or \code{"ichol"}, which always forms
-it), \code{xtx.fe_form_max} (when to form the reduced system:
-default 25, \code{0} never, \code{Inf} always), \code{xtx.fe_refine} (refinement steps:
-\code{"auto"}, default, one step, after which the residuals are computed
-again unless the step's correction is negligible; or a count of steps,
-each followed by the residuals) and \code{xtx.fe_center} (default \code{TRUE}).
 }
 }
 

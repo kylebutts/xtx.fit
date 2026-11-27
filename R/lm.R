@@ -5,12 +5,12 @@
 ## column helpers (col_sums(), col_ifelse(), col_const(), ...) and the
 ## layers of the input stage and the least squares:
 ##
-##  * design_problem():    design, response, weights and offset, as lm()
+##  * xf_problem():        design, response, weights and offset, as lm()
 ##                         and glm() extract them;
 ##  * xf_check():          checks of the response, weights and offset;
 ##  * design_patterns():   the rows that share a design pattern and their
 ##                         sufficient statistics (compression);
-##  * design_wls():        a weighted least squares fit with lm()'s pivoting,
+##  * xf_wls():            a weighted least squares fit with lm()'s pivoting,
 ##                         on rows or on patterns;
 ##  * xf_vcov():           the covariance matrix with NA for aliased columns;
 ##  * xf_spec():           the design specification kept for predictions.
@@ -150,7 +150,7 @@ lm_xtx <- function(formula, data, subset, weights, na.action, offset,
     cl <- match.call()
     ## the design and columns of a data frame, remote data, a design matrix
     ## or a remote design (remote_fit.R)
-    P <- design_problem(cl, parent.frame(), formula, if (missing(data)) NULL else data, contrasts, xf_dots(...),
+    P <- xf_problem(cl, parent.frame(), formula, if (missing(data)) NULL else data, contrasts, xf_dots(...),
                         frame = environment())
     fit <- xf_lm(P$x, P$y, P$w, P$off, compress, tol, intercept = P$intercept)
     fit$call <- cl
@@ -230,7 +230,7 @@ xf_lm <- function(x, y, weights = NULL, offset = NULL, compress = "auto",
         ## (rows with zero weight count for nothing in the sums)
         within <- 0
     }
-    out <- design_wls(xs, zs, ws, tol, intercept)
+    out <- xf_wls(xs, zs, ws, tol, intercept)
     out$rss <- out$rss + within
     out$df.residual <- nobs - out$rank
     ## as many observations as coefficients: the fit is exact, and what is

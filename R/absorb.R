@@ -63,9 +63,7 @@
 ## xf_fe_pcg() in src/fe_solver.c), with the norm of the right-hand side floored
 ## at that of the first solve of the system (a refinement step's right-hand
 ## side is at rounding level), and a warm start (Z0) is accepted, for
-## sequences of nearby systems (the steps of a GLM). Sparse Cholesky
-## (CHOLMOD) is used only on request (option xtx.fe_solver =
-## "chol"): on worker x firm graphs its fill is close to dense.
+## sequences of nearby systems (the steps of a GLM).
 ##
 ## A = K^- B gives the FE coefficients without another solve: a = A_y - A_x b.
 ## The coefficients are refined from the residuals (computed row by row):
@@ -105,39 +103,34 @@
 ## little: a warm start for the solver of the reduced system) and the
 ## numbers of iterations. With resid_final = FALSE, the residuals after the
 ## last refinement are not computed (no rss, `we`; for the steps of a GLM,
-## which need them only for the last step: see xf_fe_glm_estimate() of xtx.fit).
+## which need them only for the last step: see xf_fe_glm_estimate()).
 ## The fit keeps its absorption operator (`absorb`), for the cluster scores
-## (xf_fe_cluster() of xtx.fit).
+## (xf_fe_cluster()).
 ##
 ## Steps: project (the moments, the FE absorbed) -> pivoted Cholesky ->
 ## solve -> refine (from the residuals) -> degrees of freedom.
 
-#' Options of the fixed-effects solver
-#'
-#' `absorb_control()` collects the options of the solver of fixed effects
-#' (FE) that `design_absorb()` and `design_absorb_wls()` use: by default the
-#' options `xtx.fe_solver` (`"auto"`, `"dense"`, `"chol"` or `"pcg"`),
-#' `xtx.fe_precond` (`"auto"`, default: incomplete Cholesky when the reduced
-#' system is formed, Jacobi when it is applied without being formed;
-#' `"jacobi"`; or `"ichol"`, which always forms it), `xtx.fe_form_max` (when
-#' to form the reduced system: default 25, `0` never, `Inf` always) and
-#' `xtx.fe_refine` (refinement steps: `"auto"`, default, one step whose final
-#' pass over the residuals is skipped when its correction is negligible; or a
-#' count of steps, each followed by that pass).
-#'
-#' Names may change before the first release.
-#'
-#' @param solver,precond,form_max,refine See Details.
-#' @return A list of options for `design_absorb()` and `design_absorb_wls()`.
-#' @examples
-#' absorb_control()$solver
-#' @noRd
-absorb_control <- function(solver = getOption("xtx.fe_solver", "auto"),
-                           precond = getOption("xtx.fe_precond", "auto"),
-                           form_max = getOption("xtx.fe_form_max", 25),
-                           refine = getOption("xtx.fe_refine", "auto")) {
-    if (!checkmate::test_choice(solver, c("auto", "dense", "chol", "pcg")))
-        stop("Option `xtx.fe_solver` must be \"auto\", \"dense\", \"chol\" or \"pcg\".", call. = FALSE)
+## The settings of the FE solver. The defaults are what a fit uses; the
+## options are hooks for the tests, which force each path in turn, and are
+## not documented:
+##  * solver: "auto" (dense up to dense_max levels, else conjugate
+##    gradients), "dense" or "pcg";
+##  * precond: "auto" (incomplete Cholesky when the reduced system is
+##    formed, Jacobi when it is applied without being formed), "jacobi", or
+##    "ichol" (which always forms it);
+##  * form_max: when to form the reduced system (0 never, Inf always);
+##  * refine: refinement steps: "auto" (one step, whose final pass over the
+##    residuals is skipped when its correction is negligible) or a count of
+##    steps, each followed by that pass;
+##  * center: fit on the design with numeric variables centered, when that
+##    is an exact transform (xtx::design_center()).
+xf_fe_control <- function(solver = getOption("xtx.fe_solver", "auto"),
+                          precond = getOption("xtx.fe_precond", "auto"),
+                          form_max = getOption("xtx.fe_form_max", 25),
+                          refine = getOption("xtx.fe_refine", "auto"),
+                          center = getOption("xtx.fe_center", TRUE)) {
+    if (!checkmate::test_choice(solver, c("auto", "dense", "pcg")))
+        stop("Option `xtx.fe_solver` must be \"auto\", \"dense\" or \"pcg\".", call. = FALSE)
     if (!checkmate::test_choice(precond, c("auto", "ichol", "jacobi")))
         stop("Option `xtx.fe_precond` must be \"auto\", \"ichol\" or \"jacobi\".", call. = FALSE)
     if (!checkmate::test_number(form_max, lower = 0))
@@ -147,8 +140,12 @@ absorb_control <- function(solver = getOption("xtx.fe_solver", "auto"),
         stop("Option `xtx.fe_refine` must be \"auto\" or a count.", call. = FALSE)
     list(solver = solver, precond = precond, pcg_tol = 1e-12, pcg_maxit = 10000L,
          refine = if (auto) 1L else as.integer(refine), refine_auto = auto, form_max = form_max,
-         dense_max = 1000L)
+         dense_max = 1000L, center = isTRUE(center))
 }
+
+## The columns of a design that a fit with FE estimates: all but the
+## intercept, which the FE absorb.
+xf_xcols <- function(x) setdiff(seq_len(ncol(x)), which(colnames(x) == "(Intercept)"))
 
 ## Component of each level of b in the bipartite graph of t(N_ab).
 xf_fe_components <- function(Nt) {
@@ -260,16 +257,6 @@ xf_fe_solve <- function(R, B, opts, block, cache = new.env(), dense_max = opts$d
         }
         solver <- "pcg"
     }
-    if (solver == "chol") {
-        L <- tryCatch(Matrix::Cholesky(R, perm = TRUE, LDL = FALSE), error = function(e) NULL)
-        if (!is.null(L)) {
-            z <- as.matrix(Matrix::solve(L, B, system = "A"))
-            ok <- all(is.finite(z)) &&
-                max(abs(as.matrix(R %*% z) - B)) <= 1e-8 * max(1, max(abs(B)))
-            if (ok) return(list(z = z, solver = "chol", nnz_L = length(L@x)))
-        }
-        solver <- "pcg"
-    }
     precond <- opts$precond
     if (precond == "auto") precond <- if (inherits(R, "xtx_fe_op")) "jacobi" else "ichol"
     ## R singular (FE collinear beyond the references removed: with three
@@ -338,8 +325,8 @@ xf_fe_pairs <- function(G) {
 ## (min(form_max, 1) times), or the cost of its IC(0) factor (the sum of
 ## its squared column counts) exceeds form_max times nnz(N_1). R is then
 ## applied matrix-free (a "xtx_fe_op"), two passes over N_1 per product.
-## R is always formed for the dense solver (m <= dense_max), for "chol"
-## and for precond = "ichol".
+## R is always formed for the dense solver (m <= dense_max) and for
+## precond = "ichol".
 xf_fe_system <- function(G, nk, crosstab, opts) {
     nfe <- length(G)
     o <- order(G, decreasing = TRUE)
@@ -378,7 +365,7 @@ xf_fe_system <- function(G, nk, crosstab, opts) {
     map <- rep(-1L, m)
     map[keep] <- seq_len(mk) - 1L
     nnzN <- max(length(N@x), mk)
-    form <- opts$solver %in% c("dense", "chol") || opts$precond == "ichol" ||
+    form <- opts$solver == "dense" || opts$precond == "ichol" ||
         (opts$solver == "auto" && mk <= (opts$dense_max %||% 1000L))
     fm <- if (form) Inf else opts$form_max %||% 25
     S <- .Call(C_xf_fe_schur, A@p, A@i, A@x, N@p, N@i, N@x, map, 1 / sys$D1,
@@ -465,12 +452,15 @@ xf_fe_pivchol <- function(M, scale, tol, band = NULL, recheck = NULL) {
 ##   variance(dxx)     the variances of the columns of X before absorption
 ##                     (sums of squares around the weighted mean), from
 ##                     their sums of squares dxx
-##   scores(we, cl)    the cluster scores sum_{i in c} we_i (MX)_i, corrected
-##                     for FE not nested in the clusters (cl: a xtx_c_codes()
-##                     grouping; see the header): list(U, nested)
+##   scores(we, cl)    the raw cluster scores sum_{i in c} we_i (MX)_i (no
+##                     small sample correction), corrected for FE not nested
+##                     in the clusters (cl: a grouping; see the header):
+##                     list(U, nested)
 ##
-## and G, the levels per FE.
-xf_absorb <- function(x, z, w, codes, xcols, opts) {
+## and G, the levels per FE. `codes`: one grouping per FE (those of
+## xf_fe_rows(), or of xtx::design_groups()); `xcols`: the columns of x
+## fitted.
+xf_absorb <- function(x, z, w, codes, opts, xcols = xf_xcols(x)) {
     G <- vapply(codes, function(g) g$G, 1L)
     px <- length(xcols)
     xi <- seq_len(px)
@@ -503,8 +493,6 @@ xf_absorb <- function(x, z, w, codes, xcols, opts) {
     }
     variance <- function(dxx) dxx - colSums(B[[1L]])[xi]^2 / sum(nk[[1L]])
     scores <- function(we, cl) {
-        ## (a grouping of design_groups() as codes)
-        cl <- xf_absorb_codes(cl)[[1L]]
         U <- design_group_sums(x, list(cl), w = we)[[1L]]$S[, xcols, drop = FALSE]
         ## an FE is nested in the clusters when each of its levels is in
         ## one cluster; otherwise its scores need a correction
@@ -515,17 +503,26 @@ xf_absorb <- function(x, z, w, codes, xcols, opts) {
         }
         list(U = U, nested = nested)
     }
-    structure(list(G = G, solve = solve, project = project, effects = effects, update = update, cross = cross,
-                   variance = variance, scores = scores), class = "xtx_absorb")
+    list(G = G, solve = solve, project = project, effects = effects, update = update, cross = cross,
+         variance = variance, scores = scores)
 }
 
+## The weighted least squares fit of z on the columns of x (but the
+## intercept, absorbed) and the FE: see the header of this section for the
+## arguments and the steps. Returns a list: `b` (the coefficients of the
+## columns `xcols` of x, NA for collinear ones), `kp` (the columns kept),
+## `bread` (the inverse of X'MX on the kept columns, NA elsewhere), `rss`,
+## `fe` (the FE values, one vector per FE), `rank`, `G`, `fe_dof` and
+## `fe_dof_exact` (xf_fe_dof()), `df.residual`, `nobs`, `tss` (of z around
+## its weighted mean), `tss_within` (after the FE), `info` (solver details),
+## `we` (the weighted residuals) and `absorb` (the operator).
 xf_fe_core <- function(x, cols, tol, opts, warm = NULL, resid_final = TRUE) {
-    xcols <- setdiff(seq_len(ncol(x)), which(colnames(x) == "(Intercept)"))
+    xcols <- xf_xcols(x)
     px <- length(xcols)
     xi <- seq_len(px)
     n <- NROW(x)
     mo <- xf_fe_moments(x, cols$z, cols$w, xcols, n)
-    A <- xf_absorb(x, cols$z, cols$w, cols$codes, xcols, opts)
+    A <- xf_absorb(x, cols$z, cols$w, cols$codes, opts, xcols)
     pj <- A$project(mo$M, warm = if (!is.null(warm)) warm$Z)
     if (!is.null(warm)) {
         warm$Z <- pj$Z
@@ -550,7 +547,6 @@ xf_fe_core <- function(x, cols, tol, opts, warm = NULL, resid_final = TRUE) {
                 df.residual = n - length(kp) - dof$fe_dof, nobs = n, tss = mo$tss,
                 tss_within = max(M[px + 1L, px + 1L], 0), info = c(pj$info, list(resid_pass = rf$info)),
                 we = rf$r$we, absorb = A)
-    class(out) <- "xtx_absorb_fit"
     out
 }
 
@@ -671,13 +667,13 @@ xf_fe_refine <- function(x, cols, A, xcols, pc, b, fe, opts, resid_final) {
 ## FALSE), and the exact rank of K (fixest's K.exact = TRUE): with two FE,
 ## one level per connected component is redundant; with more, the count is
 ## exact when the reduced system was factored (a pivoted dense Cholesky,
-## which gives its rank, or a sparse Cholesky that succeeded); otherwise NA.
+## which gives its rank); otherwise NA.
 ## info: the solver details of the absorption.
 xf_fe_dof <- function(G, info) {
     nfe <- length(G)
     exact <- if (nfe == 1L) {
         G
-    } else if (nfe == 2L || info$solver %in% c("dense", "chol")) {
+    } else if (nfe == 2L || identical(info$solver, "dense")) {
         max(G) + info$m
     } else {
         NA_integer_
@@ -712,11 +708,15 @@ xf_fe_fitted <- function(x, beta, fe, codes) {
     xf_c_fe_add(xf_mult(x, beta), fe, codes)
 }
 
-## Map a fit on the centered design X~ = X T back to X: b = T b~ (but the
-## intercept column, absorbed by the FE, which take the constant t0'b~),
-## bread T bread~ T'. NULL when the aliased columns do not allow it (a kept
-## column of X~ uses an aliased column of X).
-xf_fe_uncenter <- function(est, Tm, icol) {
+## Map a fit of xf_fe_core() on the centered design X~ = X T (`center`: the
+## result of xtx::design_center()) back to X: b = T b~ (but the intercept
+## column, absorbed by the FE, which take the constant t0'b~), bread and
+## vcov_cluster T V T'. NULL when the aliased columns do not allow it (a
+## kept column of X~ uses an aliased column of X): then fit the design
+## itself.
+xf_fe_uncenter <- function(est, center) {
+    Tm <- center$T
+    icol <- which(colnames(center$x) == "(Intercept)")
     xc <- est$xcols
     Tx <- Tm[xc, xc, drop = FALSE]
     kp <- est$kp
@@ -738,41 +738,37 @@ xf_fe_uncenter <- function(est, Tm, icol) {
     est
 }
 
-#' The rows of a fit with fixed effects
-#'
-#' `design_absorb_rows()` selects the rows a fit with fixed effects (FE) uses
-#' and codes the FE on them, with one code path for data in memory and remote
-#' data: rows with a missing or non-finite response or weight, a zero weight,
-#' or a missing FE or cluster value are dropped; then, iteratively until none
-#' is left, rows in a level of some FE that the FE fit perfectly: levels with
-#' one row (singletons, `singletons = TRUE`), and levels whose response is all
-#' 0 (`zero = TRUE`) or all 1 (`one = TRUE`), whose FE would be infinite in a
-#' GLM (fixest's `fixef.rm`).
-#'
-#' Names may change before the first release.
-#'
-#' @param problem The input stage of the fit, a `design_problem()` made with
-#'   `fe` (and `cluster`): its design `x`, response `y` (the response the FE
-#'   are fitted to, such as the response minus an offset), weights `w`, rows
-#'   `rows`, FE and cluster keys `keys`, and `more`, a list of other columns
-#'   of the rows to keep (offset, GLM columns), all of which the fit may set
-#'   before the call.
-#' @param singletons,zero,one Which levels to drop, see Details.
-#' @return A list: `x` (the design of the rows kept; `x_rows` the same),
-#'   `cols` (`z`, the response; `w`, the weights or `NULL`; `codes`, the FE
-#'   groupings, one per FE; `cl`, the cluster grouping or `NULL`), `more` (the
-#'   columns of `problem$more` on those rows), `levels` (per FE, a data frame
-#'   of the levels in code order), `nsingle` and `nperfect` (the rows dropped
-#'   as singletons and as perfectly fit), `rows` (in memory, the rows of
-#'   the model frame kept) and `frame` (in memory, the model frame of those
-#'   rows; `NULL` remotely). The groupings are for `design_absorb_wls()`,
-#'   `design_absorb()` and `design_absorb_fitted()`; `g$G` is the number of
-#'   levels of grouping `g`.
-#' @noRd
-design_absorb_rows <- function(problem, singletons = TRUE, zero = FALSE, one = FALSE) {
-    checkmate::assert_flag(singletons)
-    checkmate::assert_flag(zero)
-    checkmate::assert_flag(one)
+## The rows of a fit with fixed effects (FE), and the FE coded on them, with
+## one code path for data in memory and remote data. Rows with a missing or
+## non-finite response or weight, a zero weight, or a missing FE or cluster
+## value are dropped; then, iteratively until none is left, rows in a level
+## of some FE that the FE fit perfectly: levels with one row (singletons),
+## and levels whose response is all 0 or all 1, whose FE would be infinite
+## in a GLM (fixest's `fixef.rm`).
+##
+## `problem`: the input stage of the fit (xf_problem() with `fe`): its
+## design `x`, response `y` (the response the FE are fitted to, such as the
+## response minus an offset), weights `w`, rows `rows`, FE and cluster keys
+## `keys`, and `more`, a list of other columns of the rows to keep (offset,
+## GLM columns), all of which the fit may set before the call. `fixef.rm`:
+## as parsed by xf_fe_rm_arg(). `bounds` (GLMs): whether levels with an
+## all-0 or all-1 response have an infinite FE (xf_fe_bounds()). `wmsg`: the
+## error of a negative weight.
+##
+## Returns a list: `x` (the design of the rows kept), `cols` (`z`, the
+## response; `w`, the weights or NULL; `codes`, the FE groupings, one per
+## FE; `cl`, the cluster grouping or NULL), `more` (the columns of
+## `problem$more` on those rows), `levels` (per FE, a data frame of the
+## levels in code order), `nsingle` and `nperfect` (the rows dropped as
+## singletons and as perfectly fit), `rows` (in memory, the rows of the
+## model frame kept) and `frame` (in memory, the model frame of those rows;
+## NULL remotely). `g$G` is the number of levels of grouping `g`.
+xf_fe_rows <- function(problem, fixef.rm, bounds = list(), wmsg = "missing or negative weights not allowed") {
+    ## (is.finite() is never NA: the sum counts the negative weights)
+    if (!is.null(problem$w) && sum(is.finite(problem$w) & problem$w < 0) > 0) stop(wmsg, call. = FALSE)
+    singletons <- fixef.rm %in% c("singleton", "perfect_fit")
+    zero <- isTRUE(bounds$zero) && fixef.rm %in% c("infinite_coef", "perfect_fit")
+    one <- isTRUE(bounds$one) && fixef.rm %in% c("infinite_coef", "perfect_fit")
     base <- problem
     clv <- problem$cluster
     fe_names <- names(problem$keys$fe)
@@ -858,26 +854,12 @@ design_absorb_rows <- function(problem, singletons = TRUE, zero = FALSE, one = F
         if (cl$G < 2L) stop("Clustered standard errors need at least two clusters.", call. = FALSE)
     }
     ## (the design and its columns combine as they are: nothing to align)
-    list(x = x, x_rows = x,
+    list(x = x,
          cols = list(z = z, w = w, codes = lapply(cds, `[[`, "codes"), cl = cl),
          more = more, levels = lapply(cds, `[[`, "levels"), nsingle = as.integer(nsingle),
          nperfect = as.integer(nperfect), rows = rows, frame = if (!inherits(x, "xtx_remote")) x$vars)
 }
 
-
-## ---------------------------------------------------------------------------
-## Exports: the operator, the estimator, fitted values, centering
-
-## FE groupings as a list: the bare codes of design_absorb_rows(), or
-## groupings of xtx::design_groups() (whose codes, with `levels`, can be
-## NA), which the group functions of xtx take as well.
-xf_absorb_codes <- function(groups) {
-    if (xf_is_codes(groups) || inherits(groups, "xtx_groups")) groups <- list(groups)
-    if (!is.list(groups) || !length(groups) ||
-        !all(vapply(groups, function(g) xf_is_codes(g) || inherits(g, "xtx_groups"), NA)))
-        stop("`groups` must be a list of groupings (design_absorb_rows(), design_groups()).", call. = FALSE)
-    groups
-}
 
 ## TRUE on the rows where no variable of a key (xtx::design_key()) is
 ## missing: in memory a data frame (complete.cases()); remotely a column
@@ -889,151 +871,4 @@ xf_key_complete <- function(key) {
     ok <- !na[, 1L]
     for (j in seq_len(ncol(na))[-1L]) ok <- ok & !na[, j]
     ok
-}
-
-#' Absorbed fixed effects
-#'
-#' The estimator of linear models with fixed effects (FE) of [lm_xtx()],
-#' which [glm_xtx()] also uses for the weighted least squares steps of its
-#' iterations, from sums over rows (Frisch-Waugh-Lovell on aggregates: the
-#' dummies of the FE are never formed and the rows never demeaned), with one
-#' code path for designs in memory and remote designs.
-#'
-#' * `design_absorb()` builds the absorption operator of the FE for a
-#'   response `z` and weights `w` (one fused pass over the rows for every
-#'   grouped sum and crosstab), with the FE system reduced and set up for
-#'   solves: an object of class `xtx_absorb`, a list of functions (see
-#'   *The absorption operator*).
-#' * `design_absorb_wls()` fits `z` on the columns of `x` (but the
-#'   intercept, absorbed) and the FE by weighted least squares: the moments
-#'   of `[X z]` with the FE absorbed, columns judged collinear by fixest's
-#'   rule (residual variance below `tol` times the variance before
-#'   absorption), the solution refined from residuals computed row by row,
-#'   and the FE values.
-#' * `design_absorb_fitted()` is `X beta` plus the FE values of the rows'
-#'   levels, as a column.
-#'
-#' Names may change before the first release.
-#'
-#' @section The absorption operator:
-#' A list of class `xtx_absorb` with `G` (the levels per FE) and the
-#' functions
-#' \describe{
-#'   \item{`solve(B, warm)`}{`K^- B` (split by FE) and `Q = B'K^-B`, `K = F'WF`,
-#'     for `B` a list of `G_k x q` matrices (`warm`: a starting value of the
-#'     reduced solve, the `Z` of an earlier call, or `NULL`).}
-#'   \item{`project(M, warm)`}{The moments `M - Q` of `[X z]` with the FE
-#'     absorbed, `M = [X z]'W[X z]` on the columns of `x` but the intercept
-#'     and `z`: `list(M, info, Z)`; keeps `Gamma = K^- F'W[X z]` for the
-#'     functions below.}
-#'   \item{`effects(b, j)`}{The FE values of column `j` of `[X z]` (default:
-#'     `z`) less those of `X b`, one vector per FE.}
-#'   \item{`update(fe, Ae, kp, delta)`}{FE values after a refinement step.}
-#'   \item{`cross(g, Ae)`}{`X'M v` from `X'W v` and `Ae = K^- F'W v`.}
-#'   \item{`variance(dxx)`}{The variances of the columns of `X` before
-#'     absorption, from their sums of squares.}
-#'   \item{`scores(we, cl)`}{The cluster scores `sum_{i in c} we_i (MX)_i`
-#'     (the raw scores, with no small sample correction), corrected for FE
-#'     not nested in the clusters (`cl` a grouping): `list(U, nested)`.}
-#' }
-#'
-#' @param x A design (`design_matrix` or remote design), unscaled. Its
-#'   intercept column, if any, is absorbed by the FE.
-#' @param z The response: a numeric vector with one value per row of `x` in
-#'   memory, a [xtx::design_column()] of `x` remotely (as `design_absorb_rows()`
-#'   returns it).
-#' @param w Weights (positive), in the same form as `z`, or `NULL`.
-#' @param groups The FE: a list of groupings, from `design_absorb_rows()`
-#'   (`cols$codes`) or [xtx::design_groups()]. For `design_absorb_fitted()`,
-#'   groupings of new rows made with `xtx::design_groups(x, key, levels =)` give
-#'   `NA` for levels the fit does not have.
-#' @param tol The tolerance for collinear columns (fixest's `collin.tol`).
-#' @param control Options of the solver, `absorb_control()`.
-#' @param warm `NULL`, or an environment that keeps the solution of the
-#'   reduced system from one call to the next (`warm$Z`, a warm start for
-#'   sequences of nearby problems, such as the steps of a GLM) and the
-#'   numbers of iterations of conjugate gradients (`warm$iter`).
-#' @param resid Compute the residuals after the last refinement step (the
-#'   residual sum of squares `rss` and the weighted residuals `we`, for
-#'   clustered standard errors). `FALSE` skips that pass when the refinement
-#'   step did not compute them.
-#' @param beta The coefficients of the columns of `x` (a vector, or a matrix
-#'   with one column per vector).
-#' @param fe The FE values: a list with one vector per FE (in code order),
-#'   or one matrix per FE with as many columns as `beta`.
-#' @return `design_absorb()`: a `xtx_absorb` (see *The absorption
-#'   operator*). `design_absorb_wls()`: a list of class `xtx_absorb_fit`:
-#'   `b` (the coefficients of the columns of `x` but the intercept, `NA` for
-#'   collinear ones), `kp` (the columns kept), `xcols` (the columns of `x`
-#'   fitted), `bread` (the inverse of `X'MX` on the kept columns, `NA`
-#'   elsewhere), `rss`, `fe` (the FE values, one vector per FE), `rank`, `G`,
-#'   `fe_dof` (the FE parameters, `sum(G) - (number of FE - 1)`),
-#'   `fe_dof_exact` (the exact rank of the FE, or `NA`), `df.residual`,
-#'   `nobs`, `tss` (total sum of squares of `z` around its weighted mean),
-#'   `tss_within` (after the FE), `info` (solver details), `we` (the weighted
-#'   residuals) and `absorb` (the operator, for `absorb$scores()`).
-#'   `design_absorb_fitted()`: a column (a numeric vector or matrix in
-#'   memory, a [xtx::design_column()] remotely).
-#' @examples
-#' set.seed(1)
-#' d <- data.frame(y = rnorm(200), x = rnorm(200), id = sample(1:20, 200, TRUE))
-#' D <- xtx::design_matrix(y ~ x, d)
-#' g <- xtx::design_groups(D, d["id"])
-#' fit <- design_absorb_wls(D, d$y, NULL, list(g))
-#' all.equal(fit$b, unname(coef(lm(y ~ x + factor(id), d))["x"]))
-#' @noRd
-design_absorb <- function(x, z, w = NULL, groups, control = absorb_control()) {
-    checkmate::assert_multi_class(x, c("xtx_matrix", "xtx_remote"))
-    codes <- xf_absorb_codes(groups)
-    xcols <- setdiff(seq_len(ncol(x)), which(colnames(x) == "(Intercept)"))
-    xf_absorb(x, z, w, codes, xcols, control)
-}
-
-#' @noRd
-design_absorb_wls <- function(x, z, w = NULL, groups, tol = 1e-10, control = absorb_control(), warm = NULL,
-                              resid = TRUE) {
-    checkmate::assert_multi_class(x, c("xtx_matrix", "xtx_remote"))
-    if (!is.null(warm) && !is.environment(warm)) stop("`warm` must be NULL or an environment.", call. = FALSE)
-    xf_fe_core(x, list(z = z, w = w, codes = xf_absorb_codes(groups)), tol, control, warm = warm,
-                resid_final = isTRUE(resid))
-}
-
-#' @noRd
-design_absorb_fitted <- function(x, beta, fe, groups) {
-    xf_fe_fitted(x, beta, fe, xf_absorb_codes(groups))
-}
-
-#' @noRd
-#' @param ... Not used.
-#' @export
-print.xtx_absorb <- function(x, ...) {
-    cat(sprintf("<design_absorb: %d fixed effect%s (%s levels)>\n", length(x$G), if (length(x$G) == 1L) "" else "s",
-                paste(x$G, collapse = ", ")))
-    invisible(x)
-}
-
-#' Map a fit on a centered design back to the design
-#'
-#' `design_uncenter()` maps a fit of `design_absorb_wls()` on a centered
-#' design (`X~ = X T`, see [xtx::design_center()]) back to the design:
-#' `b = T b~` (the intercept column, absorbed, moves to the first fixed
-#' effect), `bread` (and `vcov_cluster`, when the fit has one) `T V T'`.
-#'
-#' Names may change before the first release.
-#'
-#' @param fit A fit of `design_absorb_wls()` on `center$x`.
-#' @param center The result of [xtx::design_center()].
-#' @return The fit mapped back, or `NULL` when the collinear columns do not
-#'   allow it (a kept column of the centered design uses a collinear column
-#'   of the design): then fit the design itself.
-#' @examples
-#' d <- data.frame(y = rnorm(100), x = rnorm(100) + 1e6, id = rep(1:10, 10))
-#' D <- xtx::design_matrix(y ~ x, d)
-#' g <- xtx::design_groups(D, d["id"])
-#' ctr <- xtx::design_center(D)
-#' fit <- design_uncenter(design_absorb_wls(ctr$x, d$y, NULL, list(g)), ctr)
-#' all.equal(fit$b, unname(coef(lm(y ~ x + factor(id), d))["x"]))
-#' @noRd
-design_uncenter <- function(fit, center) {
-    xf_fe_uncenter(fit, center$T, which(colnames(center$x) == "(Intercept)"))
 }

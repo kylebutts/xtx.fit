@@ -1,7 +1,7 @@
 # The pieces of the FE estimator (R/fe.R, design.matrix#6sq4): the
 # pivoted Cholesky kernel shared with qr() (pivoted_chol(): per-column
 # thresholds, tie mode, suspect band), the absorption operator
-# (design_absorb(): project, effects, scores, solve) against dense dummies, the
+# (xf_absorb(): project, effects, scores, solve) against dense dummies, the
 # refinement driver (xtx_refine()), and the un-centering helpers.
 source("helpers.R")
 library(xtx)
@@ -9,8 +9,8 @@ library(xtx.fit)
 ns <- asNamespace("xtx")
 nf <- asNamespace("xtx.fit")
 ## (the layers of the fits are internal to xtx.fit: reached through its namespace)
-design_absorb <- nf$design_absorb
-absorb_control <- nf$absorb_control
+xf_absorb <- nf$xf_absorb
+xf_fe_control <- nf$xf_fe_control
 
 # The kernel ----------------------------------------------------------------
 # FE's rule (ties drop) is the sequential rule of the former R loop
@@ -113,7 +113,7 @@ X <- as.matrix(D)[, xcols]
 for (w in list(NULL, d$w)) {
     info <- if (is.null(w)) "unweighted" else "weighted"
     ww <- if (is.null(w)) rep(1, n) else w
-    A <- design_absorb(D, d$y, w, codes, absorb_control())
+    A <- xf_absorb(D, d$y, w, codes, xf_fe_control())
     expect_identical(unname(A$G), c(30L, 8L), info = info)
     Z <- cbind(X, d$y)
     M <- crossprod(Z, ww * Z)

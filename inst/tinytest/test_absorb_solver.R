@@ -25,13 +25,13 @@ dgp <- function(n, type, seed = 42) {
 ns <- asNamespace("xtx")
 nf <- asNamespace("xtx.fit")
 ## (the layers of the fits are internal to xtx.fit: reached through its namespace)
-absorb_control <- nf$absorb_control
+xf_fe_control <- nf$xf_fe_control
 d <- dgp(30360, "simple")
 codes <- lapply(d[c("indiv_id", "year", "firm_id")], function(v) match(v, sort(unique(v))))
 G <- vapply(codes, max, 1L)
 gsum <- function(v) lapply(codes, function(cd) matrix(rowsum(v, cd, reorder = TRUE)[, 1L], ncol = 1L))
 for (fm in c(0, Inf)) {
-    opts <- absorb_control()
+    opts <- xf_fe_control()
     opts$solver <- "pcg"
     opts$form_max <- fm
     for (w in list(rep(1, nrow(d)), runif(nrow(d), 0.5, 2))) {

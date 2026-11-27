@@ -1,7 +1,7 @@
 ## The fit-specific side of remote data: the documentation of remote fits,
 ## the arguments of remote data a fit takes in `...`, and the offsets of new
-## remote data for predictions. The input stage itself (design_problem(),
-## materialization of R expressions) is in xtx.
+## remote data for predictions. The input stage is xf_problem()
+## (problem.R); the materialization of R expressions is in xtx.
 
 #' Fitting models on remote data
 #'
@@ -111,12 +111,12 @@
 NULL
 
 ## The arguments of remote data that a fit on a formula takes in `...`
-## (those design_problem() accepts in `dots`).
+## (those xf_problem() accepts in `dots`).
 xf_remote_keys <- c("table", "sql", "engine", "chunk_size")
 
 ## The arguments in `...` of a fit on a formula, as a named list: those of
 ## remote data (xf_remote_keys) evaluated, the others NULL,
-## unevaluated, for the check of unknown arguments (design_problem(); so
+## unevaluated, for the check of unknown arguments (xf_problem(); so
 ## that glm_xtx(subset = x > 0) reports `subset`, not that `x` is not
 ## found).
 xf_dots <- function(...) {

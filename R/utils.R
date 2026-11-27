@@ -2,7 +2,7 @@
 ## queries of a remote design ('xtx' has the same under the names xtx_*).
 
 ## Iterative refinement, the one driver of qr() (xtx_qr_refine()) and of
-## fits with fixed effects (xf_fe_refine() of xtx.fit): up to `steps` times, the
+## fits with fixed effects (xf_fe_refine()): up to `steps` times, the
 ## residual of the current solution (`residual(sol)`: a pass over the rows,
 ## or the moments already computed) and the corrected solution
 ## (`correct(sol, r)`, list(sol, ...): `sol` and what the stopping rule

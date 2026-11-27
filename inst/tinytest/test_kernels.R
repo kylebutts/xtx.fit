@@ -7,8 +7,8 @@ library(xtx.fit)
 ns <- asNamespace("xtx")
 nf <- asNamespace("xtx.fit")
 ## (the layers of the fits are internal to xtx.fit: reached through its namespace)
-design_wls <- nf$design_wls
-col_irls_working <- nf$col_irls_working
+xf_wls <- nf$xf_wls
+xf_c_irls_working <- nf$xf_c_irls_working
 clf <- function(nm) get(paste0("C_", nm), nf)
 cl <- function(nm) get(paste0("C_", nm), ns)
 
@@ -53,7 +53,7 @@ for (wt in list(NULL, ww)) {
     expect_identical(m[4L], if (is.null(wt)) sum((zz - sum(wz) / sw)^2) else sum(wt * (zz - sum(wz) / sw)^2))
 }
 
-## residual sums of design_wls()
+## residual sums of xf_wls()
 for (wt in list(NULL, w)) for (icpt in c(TRUE, FALSE)) {
     s <- .Call(clf("xf_ls_sums"), zz, xb, wt, icpt)
     r <- zz - xb
@@ -114,13 +114,13 @@ for (wt in list(NULL, w)) for (icpt in c(TRUE, FALSE)) {
     expect_identical(s, nf$xf_c_ls_sums(nmd(zz), xb, wt, icpt))
 }
 expect_error(nf$xf_c_ls_sums(zz, xb[-1L], NULL, TRUE), "one value per row")
-k <- col_irls_working(W, eta, mu, y, 0, v2, me2)
+k <- xf_c_irls_working(W, eta, mu, y, 0, v2, me2)
 expect_identical(k, .Call(clf("xf_glm_working"), W, eta, mu, y, 0, v2, me2))
-kg <- col_irls_working(nmd(W), eta, mu, y, 0, v2, me2)
+kg <- xf_c_irls_working(nmd(W), eta, mu, y, 0, v2, me2)
 expect_identical(unname(kg[[1L]]), k[[1L]])
 expect_identical(unname(kg[[2L]]), k[[2L]])
 expect_identical(kg[[3L]], k[[3L]])
-expect_error(col_irls_working(W, eta, mu[-1L], y, 0, v, me), "lengths")
+expect_error(xf_c_irls_working(W, eta, mu[-1L], y, 0, v, me), "lengths")
 expect_identical(nf$xf_c_poisson_dev(y, mu, W), .Call(clf("xf_poisson_dev"), y, mu, W))
 expect_identical(unname(nf$xf_c_poisson_dev(nmd(y), mu, W)), nf$xf_c_poisson_dev(y, mu, W))
 expect_identical(nf$xf_c_binomial_ll(tr, yb, W, p), .Call(clf("xf_binomial_ll"), tr, yb, W, p))
@@ -189,9 +189,9 @@ if (requireNamespace("duckdb", quietly = TRUE)) {
         expect_equal(nf$xf_c_ls_sums(rc("zz"), rc("xb"), if (!is.null(wt)) rc(wt), icpt),
                      nf$xf_c_ls_sums(zz, xb, if (!is.null(wt)) wp, icpt), tolerance = 1e-10)
     }
-    km <- col_irls_working(Wp, eta, mu, y, 0, v, me)
+    km <- xf_c_irls_working(Wp, eta, mu, y, 0, v, me)
     for (tb in c(FALSE, TRUE)) {
-        kr <- col_irls_working(rc("pw"), rc("eta"), rc("mu"), rc("y"), 0, rc("v"), rc("me"), table = tb)
+        kr <- xf_c_irls_working(rc("pw"), rc("eta"), rc("mu"), rc("y"), 0, rc("v"), rc("me"), table = tb)
         expect_equal(ns$xtx_p_collect(kr[[1L]]), km[[1L]], tolerance = 1e-12)
         expect_equal(ns$xtx_p_collect(kr[[2L]]), km[[2L]], tolerance = 1e-12)
         expect_identical(kr[[3L]], km[[3L]])

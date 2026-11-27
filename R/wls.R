@@ -1,45 +1,29 @@
 ## Weighted least squares on a design (in memory or remote) with lm()'s
-## pivoting: the least squares core of the fits (design_wls()), on the
+## pivoting: the least squares core of the fits (xf_wls()), on the
 ## least squares solve of 'xtx' (its qr() of a design).
 
-#' Weighted least squares on a design
-#'
-#' `design_wls()` fits `z` on the columns of a design by weighted least
-#' squares, with the pivoting and the rule for aliased columns of
-#' [stats::lm.fit()] (same tolerance, same `NA` pattern in the
-#' coefficients), without forming the dense matrix: the factor comes from
-#' [qr()][xtx::design_qr] of the scaled design (`sqrt(w) * x`), and the
-#' coefficients are refined from the residuals. The same call works on a
-#' design in memory (columns are numeric vectors) and on a remote design
-#' (columns are [xtx::design_column()]s of it). This is the least squares core of
-#' [lm_xtx()] and of the iterations of [glm_xtx()].
-#'
-#' Names may change before the first release.
-#'
-#' @param x A design: a `design_matrix`, or a remote design (see
-#'   [xtx::design_remote]), unscaled.
-#' @param z The response: a numeric vector with one value per row of `x`
-#'   in memory, a [xtx::design_column()] of `x` for a remote design. Finite.
-#' @param w Optional weights, in the same form as `z`: finite and
-#'   non-negative; rows with zero weight do not enter the fit. `NULL` for
-#'   none.
-#' @param tol The tolerance for aliased columns, as in [stats::lm.fit()].
-#' @param intercept Whether the model has an intercept: the explained sum
-#'   of squares `mss` is then around the weighted mean (as in
-#'   [summary.lm()]), otherwise around zero.
-#' @param sums Also compute the residual and explained sums of squares
-#'   (`FALSE`: the solution only, as the steps of a GLM need it).
-#' @return A list: `coefficients` (named by the columns, `NA` for aliased
-#'   columns), `rank`, `pivot`, `R` (the `p x p` upper factor of `X'WX`,
-#'   columns in pivoted order), `tol` and, with `sums = TRUE`, `rss` (the
-#'   weighted residual sum of squares), `mss` and `intercept`.
-#' @examples
-#' d <- data.frame(y = rnorm(50), x = rnorm(50), w = runif(50), f = gl(5, 10))
-#' D <- xtx::design_matrix(y ~ x + f, d)
-#' fit <- design_wls(D, d$y, d$w)
-#' all.equal(fit$coefficients, coef(lm(y ~ x + f, d, weights = w)))
-#' @noRd
-design_wls <- function(x, z, w = NULL, tol = 1e-07, intercept = TRUE, sums = TRUE) {
+## xf_wls() fits `z` on the columns of a design by weighted least squares,
+## with the pivoting and the rule for aliased columns of lm.fit() (same
+## tolerance, same NA pattern in the coefficients), without forming the
+## dense matrix: the factor comes from qr() of the scaled design
+## (sqrt(w) * x), and the coefficients are refined from the residuals. The
+## same call works on a design in memory (columns are numeric vectors) and
+## on a remote design (columns are xtx::design_column()s of it).
+##
+## `x`: a design (in memory or remote), unscaled. `z`: the response, one
+## finite value per row. `w`: weights in the same form (finite and
+## non-negative; rows with zero weight do not enter the fit), or NULL.
+## `tol`: the tolerance for aliased columns, as in lm.fit(). `intercept`:
+## whether the model has one (the explained sum of squares `mss` is then
+## around the weighted mean, as in summary.lm(), otherwise around zero).
+## `sums`: also compute the residual and explained sums of squares (FALSE:
+## the solution only, as the steps of a GLM need it).
+##
+## Returns a list: `coefficients` (named by the columns, NA for aliased
+## columns), `rank`, `pivot`, `R` (the p x p upper factor of X'WX, columns
+## in pivoted order), `tol` and, with `sums`, `rss` (the weighted residual
+## sum of squares), `mss` and `intercept`.
+xf_wls <- function(x, z, w = NULL, tol = 1e-07, intercept = TRUE, sums = TRUE) {
     p <- ncol(x)
     cn <- colnames(x)
     if (p == 0L) {

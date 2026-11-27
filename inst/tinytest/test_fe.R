@@ -119,7 +119,7 @@ check_fe(y ~ f:h + x1 | a + c, d, src, cluster = ~c, weights = "w", info = "fact
 check_fe(y ~ poly(x1, 2) + log(w) | b, d, src, cluster = ~b, info = "transformations")
 
 # Every solver of the reduced system gives the same fit
-for (s in c("dense", "chol", "pcg")) {
+for (s in c("dense", "pcg")) {
     op <- options(xtx.fe_solver = s)
     a <- lm_xtx(y ~ x1 + x2 | a + b + c, d, vcov = ~b)
     b <- fx_fit(y ~ x1 + x2 | a + b + c, d)

@@ -1,5 +1,5 @@
 # Fits with fixed effects and the pieces of the FE estimator of xtx
-# (design_absorb(), the refinement and the suspect band; the pieces
+# (xf_absorb(), the refinement and the suspect band; the pieces
 # themselves are tested in xtx): the refinement options and the decision
 # on columns near the collinearity threshold.
 source("helpers.R")
@@ -7,7 +7,7 @@ library(xtx)
 library(xtx.fit)
 nf <- asNamespace("xtx.fit")
 ## (the layers of the fits are internal to xtx.fit: reached through its namespace)
-design_absorb <- nf$design_absorb
+xf_absorb <- nf$xf_absorb
 
 set.seed(7)
 n <- 400

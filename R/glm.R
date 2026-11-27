@@ -2,7 +2,7 @@
 ## with one implementation on the exports of xtx: the response, weights,
 ## linear predictor, fitted means and working weights are columns (numeric
 ## vectors in memory, SQL expressions remotely), the family is
-## column_family(), the weighted least squares steps are design_wls() (qr()
+## xf_column_family(), the weighted least squares steps are xf_wls() (qr()
 ## of the scaled design), and the sums over rows are col_sums().
 ##
 ## The iterations are those of glm.fit(), step for step: same starting
@@ -201,7 +201,7 @@ glm_xtx <- function(formula, family = stats::gaussian, data, weights, na.action,
                     vcov = "iid", fixef.rm = "perfect_fit", ...) {
     family <- xf_glm_family(family, parent.frame())
     ## (the supported families: an error otherwise)
-    cf <- column_family(family)
+    cf <- xf_column_family(family)
     control <- do.call(stats::glm.control, as.list(control))
     cl <- match.call()
     ## argument checks (checks.R)
@@ -218,7 +218,7 @@ glm_xtx <- function(formula, family = stats::gaussian, data, weights, na.action,
     }
     ## the design and columns of a data frame, remote data, a design matrix
     ## or a remote design (remote_fit.R)
-    P <- design_problem(cl, parent.frame(), formula, if (missing(data)) NULL else data, contrasts, xf_dots(...),
+    P <- xf_problem(cl, parent.frame(), formula, if (missing(data)) NULL else data, contrasts, xf_dots(...),
                         family = cf, frame = environment())
     fit <- xf_glm_fit(P$x, P$cols, family, start, control, P$intercept, compress,
                      wmsg = "negative weights not allowed")
@@ -325,9 +325,9 @@ xf_glm_checks <- function(cols, k, start, wmsg) {
 ## vector: several columns), wls(w2, z) the weighted least squares step
 ## (as xf_glm_wls_design()), np the number of parameters (fixed effects:
 ## xf_fe_solver()). The fit is then not compressed and has no `start`.
-## (`cf` and `k`: the family on columns, column_family(); one object.)
+## (`cf` and `k`: the family on columns, xf_column_family(); one object.)
 xf_glm_fit <- function(x, cols, family, start, control, intercept, compress, wmsg, solver = NULL) {
-    cf <- column_family(family)
+    cf <- xf_column_family(family)
     k <- cf
     ck <- xf_glm_checks(cols, k, start, wmsg)
     tol <- min(1e-07, control$epsilon / 1000)
@@ -405,12 +405,12 @@ xf_glm_fit <- function(x, cols, family, start, control, intercept, compress, wms
 
 ## Weighted least squares of z on a design (rows or patterns) with squared
 ## IRLS weights w2 (0 for rows left out): the least squares core of
-## lm_xtx() (design_wls(): qr() of the scaled design, lm()'s pivoting), at
+## lm_xtx() (xf_wls(): qr() of the scaled design, lm()'s pivoting), at
 ## glm.fit()'s tolerance, as glm.fit()'s Cdqrls.
 xf_glm_wls_design <- function(x, tol) {
     force(x)
     function(w2, z) {
-        f <- design_wls(x, z, w2, tol, FALSE, sums = FALSE)
+        f <- xf_wls(x, z, w2, tol, FALSE, sums = FALSE)
         b <- f$coefficients
         b[is.na(b)] <- 0
         list(coefficients = unname(b), rank = f$rank, pivot = f$pivot, R = unname(f$R))
@@ -432,7 +432,7 @@ xf_glm_working_memory <- function(u, eta, mu, cf) {
     v <- cf$variance(mu)
     me <- cf$mu_eta(eta, mu)
     ## (in memory one pass in C)
-    r <- col_irls_working(W, eta, mu, u$y, u$off, v, me, table = isTRUE(u$materialize))
+    r <- xf_c_irls_working(W, eta, mu, u$y, u$off, v, me, table = isTRUE(u$materialize))
     xf_glm_working_checks(r[[3L]], r[[1L]], r[[2L]])
 }
 
@@ -681,7 +681,7 @@ xf_glm_response <- function(cf, eta) col_ifelse(!is.na(eta), cf$linkinv(eta), et
 #' @export
 fitted.xtx_glm <- function(object, ...) {
     d <- xf_glm_rows(object, "fitted()")
-    cf <- column_family(object$family)
+    cf <- xf_column_family(object$family)
     eta <- xf_glm_eta(object, d$design, d$offset, d$codes)
     xf_glm_output(d$design, list(.fitted = cf$linkinv(eta)), object$na.action)
 }
@@ -690,7 +690,7 @@ fitted.xtx_glm <- function(object, ...) {
 residuals.xtx_glm <- function(object, type = c("deviance", "pearson", "working", "response"), ...) {
     type <- match.arg(type)
     d <- xf_glm_rows(object, "residuals()")
-    cf <- column_family(object$family)
+    cf <- xf_column_family(object$family)
     eta <- xf_glm_eta(object, d$design, d$offset, d$codes)
     mu <- cf$linkinv(eta)
     y <- d$y
@@ -718,7 +718,7 @@ residuals.xtx_glm <- function(object, type = c("deviance", "pearson", "working",
 predict.xtx_glm <- function(object, newdata = NULL, type = c("link", "response"),
                                na.action = stats::na.pass, ...) {
     type <- match.arg(type)
-    cf <- column_family(object$family)
+    cf <- xf_column_family(object$family)
     if (is.null(newdata)) {
         if (...length()) stop("Unknown arguments: ", paste(names(list(...)), collapse = ", "), call. = FALSE)
         d <- xf_glm_rows(object, "predict() without `newdata`")

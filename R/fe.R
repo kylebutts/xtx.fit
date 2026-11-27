@@ -3,9 +3,8 @@
 ## The fit side: formula and arguments, the fields of the fit, methods and
 ## predictions. The estimator (Frisch-Waugh-Lovell on aggregates, the
 ## reduced FE system and its solvers, the absorption operator, the removal
-## of singletons) is in absorb.R, reached through its functions
-## (design_absorb_rows(), design_absorb_wls(), design_center(),
-## design_uncenter(), design_absorb_fitted(), absorb_control()).
+## of singletons) is in absorb.R: xf_fe_rows(), xf_fe_core(),
+## xf_fe_uncenter(), xf_fe_fitted(), xf_fe_control().
 
 ## ---------------------------------------------------------------------------
 ## Formula and arguments
@@ -74,7 +73,7 @@ xf_fe_rm_arg <- function(fixef.rm, glm = FALSE) {
 }
 
 ## ---------------------------------------------------------------------------
-## Labels of fixed effects (their codes: design_absorb_rows())
+## Labels of fixed effects (their codes: xf_fe_rows())
 
 ## Labels of FE levels, as fixest names them (a_b for interactions).
 xf_fe_labels <- function(lv) {
@@ -152,15 +151,6 @@ xf_fe_labels <- function(lv) {
 #'   For remote data, the response and `weights` are column names,
 #'   `DBI::SQL()` or R expressions, as without FE (expressions with no SQL
 #'   translation are evaluated in R, in batches).
-#' * Options: `xtx.fe_solver` (`"auto"`, `"dense"`, `"pcg"`, or
-#'   `"chol"` for a sparse Cholesky factor), `xtx.fe_precond`
-#'   (`"auto"`, default: incomplete Cholesky when the reduced system is
-#'   formed, Jacobi otherwise; `"jacobi"`; or `"ichol"`, which always forms
-#'   it), `xtx.fe_form_max` (when to form the reduced system:
-#'   default 25, `0` never, `Inf` always), `xtx.fe_refine` (refinement steps:
-#'   `"auto"`, default, one step, after which the residuals are computed
-#'   again unless the step's correction is negligible; or a count of steps,
-#'   each followed by the residuals) and `xtx.fe_center` (default `TRUE`).
 #' @param vcov With fixed effects: `"iid"` or a one-sided formula naming a
 #'   cluster variable (`~firm`). Without fixed effects only `"iid"`.
 #' @param fixef.rm With fixed effects: `"singleton"` (drop singletons
@@ -193,7 +183,7 @@ xf_fe_lm <- function(call, env, formula, contrasts, compress, tol, tol_missing, 
     data <- if (is.null(call$data)) NULL else eval(call$data, env)
     ## the design of the rows with complete model variables, with the
     ## response and weights as columns (remote_fit.R)
-    base <- design_problem(call, env, pf$main, data, contrasts, dots, fe = pf$fe, cluster = clv)
+    base <- xf_problem(call, env, pf$main, data, contrasts, dots, fe = pf$fe, cluster = clv)
     if (is.matrix(base$y)) stop("Multivariate responses are not supported.", call. = FALSE)
     if (!is.numeric(base$y) && !inherits(base$y, "xtx_column")) stop("The response must be numeric.", call. = FALSE)
     ## an offset: the fit is that of y - offset
@@ -218,7 +208,7 @@ xf_fe_lm <- function(call, env, formula, contrasts, compress, tol, tol_missing, 
     fit$spec <- xf_spec(base$x)
     ## (remotely, na.exclude pads the results with every row not used:
     ## na_action.R)
-    fit$na.action <- xf_na_result(base, prob$rows, prob$x_rows)
+    fit$na.action <- xf_na_result(base, prob$rows, prob$x)
     fit$method <- if (inherits(prob$x, "xtx_remote")) "SQL aggregates"
     ## (the data of a remote fit stay in the database: always kept)
     if (!is.null(fit$method)) {
@@ -233,7 +223,7 @@ xf_fe_lm <- function(call, env, formula, contrasts, compress, tol, tol_missing, 
 }
 
 ## The fields of a fit with FE shared by lm_xtx() and glm_xtx(), from
-## a fit of design_absorb_wls() (`est`), the column names of the design (cn), the
+## a fit of xf_fe_core() (`est`), the column names of the design (cn), the
 ## parsed formula (pf) and the FE levels (lv): the coefficients named by
 ## the columns but the intercept, their unscaled covariance, the FE values
 ## named by level, the FE sizes and degrees of freedom (`fields`); the
@@ -356,7 +346,7 @@ xf_fe_columns <- function(object) {
         stop("This needs the fit's data: refit with `model = TRUE`, or use `predict(fit, newdata)`.",
              call. = FALSE)
     cols <- object$cols
-    f <- design_absorb_fitted(x, xf_fe_beta(object, x), object$fixef, cols$codes)
+    f <- xf_fe_fitted(x, xf_fe_beta(object, x), object$fixef, cols$codes)
     ## (z is the response minus the offset)
     list(fitted = if (is.null(cols$off)) f else f + cols$off, resid = cols$z - f)
 }
@@ -401,7 +391,7 @@ predict.xtx_lm_fe <- function(object, newdata, se.fit = FALSE,
     nd <- xf_newdata(object, newdata, stats::na.pass, list(...))
     Dn <- nd$D
     keys <- xf_fe_new_keys(object, Dn, newdata)
-    f <- design_absorb_fitted(Dn, xf_fe_beta(object, Dn), object$fixef, keys)
+    f <- xf_fe_fitted(Dn, xf_fe_beta(object, Dn), object$fixef, keys)
     if (!is.null(nd$off)) f <- f + nd$off
     ## a table remotely, a named vector in memory
     design_output(Dn, list(.fitted = f), memory = function(d) stats::setNames(d$.fitted, dimnames(Dn)[[1L]]))
@@ -433,9 +423,9 @@ xf_fe_new_keys <- function(object, Dn, newdata) {
 fixef.xtx_lm_fe <- function(object, ...) object$fixef
 
 
-## Clustered covariance of a fit of design_absorb_wls() (`est`, which keeps
+## Clustered covariance of a fit of xf_fe_core() (`est`, which keeps
 ## its absorption operator), clusters `cl` (a grouping of
-## design_absorb_rows()), weighted residuals `we`: the raw cluster scores
+## xf_fe_rows()), weighted residuals `we`: the raw cluster scores
 ## of the operator with fixest's small sample correction; adds
 ## vcov_cluster and G_cluster to `est`.
 xf_fe_cluster <- function(est, cl, we) {
@@ -463,31 +453,17 @@ xf_fe_cluster <- function(est, cl, we) {
 ## The fit: on the design with numeric variables centered when that is
 ## exact (design_center()), else on the design.
 xf_fe_estimate <- function(x, cols, tol, cluster) {
-    opts <- absorb_control()
+    opts <- xf_fe_control()
     run <- function(x, cols) {
-        est <- design_absorb_wls(x, cols$z, cols$w, cols$codes, tol, opts)
+        est <- xf_fe_core(x, cols, tol, opts)
         if (cluster) est <- xf_fe_cluster(est, cols$cl, est$we)
         est
     }
     ## (columns carried over to the centered design)
-    ctr <- if (isTRUE(getOption("xtx.fe_center", TRUE))) design_center(x, cols) else NULL
+    ctr <- if (opts$center) design_center(x, cols) else NULL
     if (!is.null(ctr)) {
-        est <- design_uncenter(run(ctr$x, ctr$cols), ctr)
+        est <- xf_fe_uncenter(run(ctr$x, ctr$cols), ctr)
         if (!is.null(est)) return(est)
     }
     run(x, cols)
 }
-
-## The rows of an FE fit (design_absorb_rows()): `base` the input stage,
-## with the response, weights and other columns of the fit; fixef.rm as
-## parsed by xf_fe_rm_arg(); `bounds` (GLMs): whether levels with an
-## all-0 or all-1 response have an infinite FE (xf_fe_bounds()).
-xf_fe_rows <- function(base, fixef.rm, bounds = list(), wmsg = "missing or negative weights not allowed") {
-    w <- base$w
-    ## (is.finite() is never NA: the sum counts the negative weights)
-    if (!is.null(w) && sum(is.finite(w) & w < 0) > 0) stop(wmsg, call. = FALSE)
-    design_absorb_rows(base, singletons = fixef.rm %in% c("singleton", "perfect_fit"),
-                       zero = isTRUE(bounds$zero) && fixef.rm %in% c("infinite_coef", "perfect_fit"),
-                       one = isTRUE(bounds$one) && fixef.rm %in% c("infinite_coef", "perfect_fit"))
-}
-

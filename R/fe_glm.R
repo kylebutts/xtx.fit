@@ -3,13 +3,13 @@
 ##
 ## The IRLS iterations of glm.fit() (xf_glm_loop(), glm.R), with the
 ## weighted least squares step of each iteration replaced by the estimator
-## of linear models with fixed effects (design_absorb_wls()): the working
+## of linear models with fixed effects (xf_fe_core()): the working
 ## response z on the design, with the working weights, absorbing the FE.
 ## The parameters of the loop are the slopes and the FE values together
 ## (theta = c(b, fe_1, ..., fe_K)), so that its step halving, convergence
 ## rule (the deviance criterion of glm.fit()) and warnings are those of
 ## glm(); the linear predictor is X b + sum_k fe_k[code_k] + offset, a
-## product with the design and lookups of the FE values (design_absorb_fitted()).
+## product with the design and lookups of the FE values (xf_fe_fitted()).
 ## Everything runs on the primitives, so the same code fits data in memory
 ## and remote data.
 ##
@@ -35,7 +35,7 @@
 ## coefficients of the columns of x but the intercept (absorbed).
 xf_fe_solver <- function(x, codes, tol, opts) {
     p <- ncol(x)
-    xcols <- setdiff(seq_len(p), which(colnames(x) == "(Intercept)"))
+    xcols <- xf_xcols(x)
     px <- length(xcols)
     G <- vapply(codes, function(g) g$G, 1L)
     offs <- c(0L, cumsum(G))
@@ -49,12 +49,12 @@ xf_fe_solver <- function(x, codes, tol, opts) {
             beta <- beta[, 1L]
             fe <- lapply(fe, function(v) v[, 1L])
         }
-        design_absorb_fitted(x, beta, fe, codes)
+        xf_fe_fitted(x, beta, fe, codes)
     }
     wls <- function(w2, z) {
         ## (the residuals, for clustered standard errors, only for the last
         ## step: see we())
-        est <- design_absorb_wls(x, z, w2, codes, tol, opts, warm = warm, resid = FALSE)
+        est <- xf_fe_core(x, list(z = z, w = w2, codes = codes), tol, opts, warm = warm, resid_final = FALSE)
         warm$w2 <- w2
         warm$z <- z
         b0 <- est$b
@@ -84,14 +84,14 @@ xf_fe_bounds <- function(family) {
 ## parent frame.
 xf_fe_glm <- function(call, env, formula, family, data, start, control, contrasts, compress, model,
                       vcov, fixef.rm, dots) {
-    k <- column_family(family)
+    k <- xf_column_family(family)
     ## (arguments checked by glm_xtx(): checks.R)
     pf <- xf_fe_parse(formula)
     clv <- xf_fe_vcov_arg(vcov)
     fixef.rm <- xf_fe_rm_arg(fixef.rm, glm = TRUE)
     ## the design of the rows with complete variables, and the columns of the
     ## response, weights and offset (remote_fit.R)
-    base <- design_problem(call, env, pf$main, data, contrasts, dots, family = k, fe = pf$fe, cluster = clv)
+    base <- xf_problem(call, env, pf$main, data, contrasts, dots, family = k, fe = pf$fe, cluster = clv)
     gc <- base$cols
     ## the columns of the GLM other than y and w go along with the rows kept
     flags <- gc[c("cbind", "weighted")]
@@ -129,7 +129,7 @@ xf_fe_glm <- function(call, env, formula, family, data, start, control, contrast
     fit$rows <- base$nall
     ## (remotely, na.exclude pads the results with every row not used:
     ## na_action.R)
-    fit$na.action <- xf_na_result(base, prob$rows, prob$x_rows)
+    fit$na.action <- xf_na_result(base, prob$rows, prob$x)
     fit$method <- if (inherits(x, "xtx_remote")) "SQL iterations"
     ## (the data of a remote fit stay in the database: always kept)
     if (!model && is.null(fit$method)) fit$data <- NULL
@@ -139,17 +139,16 @@ xf_fe_glm <- function(call, env, formula, family, data, start, control, contrast
 
 ## The fit, on the design with numeric variables centered when that is
 ## exact (design_center(); coefficients, covariance and FE mapped back with
-## design_uncenter()), else on the design. Returns list(fit (of
+## xf_fe_uncenter()), else on the design. Returns list(fit (of
 ## xf_glm_fit()), est (slopes b, FE values fe, bread, cluster covariance,
 ## degrees of freedom), fe_iter).
 xf_fe_glm_estimate <- function(x, cols, codes, cl, family, control) {
-    opts <- absorb_control()
+    opts <- xf_fe_control()
     ## aliasing: fixest's criterion, with feglm()'s collin.tol = 1e-9
     tol <- 1e-9
     nms <- intersect(c("y", "w", "n", "off", "a", "b", "y0"), names(cols))
     ## (the columns carried over to the centered design)
-    ctr <- if (isTRUE(getOption("xtx.fe_center", TRUE)))
-        design_center(x, list(cols = cols[nms], codes = codes, cl = cl)) else NULL
+    ctr <- if (opts$center) design_center(x, list(cols = cols[nms], codes = codes, cl = cl)) else NULL
     run <- function(xx, cc0) {
         cc <- cols
         for (nm in nms) if (!is.null(cc0$cols[[nm]])) cc[[nm]] <- cc0$cols[[nm]]
@@ -170,7 +169,7 @@ xf_fe_glm_estimate <- function(x, cols, codes, cl, family, control) {
     }
     if (!is.null(ctr)) {
         r <- run(ctr$x, ctr$cols)
-        est <- design_uncenter(r$est, ctr)
+        est <- xf_fe_uncenter(r$est, ctr)
         if (!is.null(est)) {
             r$est <- est
             return(r)
@@ -184,7 +183,7 @@ xf_fe_glm_estimate <- function(x, cols, codes, cl, family, control) {
 ## `levels`), plus the offset.
 xf_glm_eta <- function(object, x, off = NULL, keys = NULL) {
     eta <- if (is.null(object$fixef)) xf_mult(x, xf_beta(object))
-           else design_absorb_fitted(x, xf_fe_beta(object, x), object$fixef, keys)
+           else xf_fe_fitted(x, xf_fe_beta(object, x), object$fixef, keys)
     if (is.null(off)) eta else eta + off
 }
 
