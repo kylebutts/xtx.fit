@@ -5,6 +5,9 @@
 source("helpers.R")
 library(xtx)
 library(xtx.fit)
+nf <- asNamespace("xtx.fit")
+## (the layers of the fits are internal to xtx.fit: reached through its namespace)
+design_absorb <- nf$design_absorb
 
 set.seed(7)
 n <- 400

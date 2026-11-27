@@ -449,7 +449,7 @@ xf_predict_rows <- function(object, newdata, na.action, dots, what) {
 ## the `table`, `sql`, `engine` and `chunk_size` of `dots`).
 xf_newdata <- function(object, newdata, na.action = stats::na.pass, dots = list()) {
     if (is.null(object$spec)) stop("This design cannot be applied to new data.", call. = FALSE)
-    if (is_remote_source(newdata))
+    if (xf_is_remote_data(newdata))
         return(xf_remote_new_offset(object, do.call(design_matrix, c(list(object$spec, newdata, na.action = na.action), dots))))
     if (length(dots)) stop("Unknown arguments: ", paste(names(dots), collapse = ", "), call. = FALSE)
     D <- design_matrix(object$spec, newdata, na.action = na.action)

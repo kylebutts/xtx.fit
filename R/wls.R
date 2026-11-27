@@ -38,7 +38,7 @@
 #' D <- xtx::design_matrix(y ~ x + f, d)
 #' fit <- design_wls(D, d$y, d$w)
 #' all.equal(fit$coefficients, coef(lm(y ~ x + f, d, weights = w)))
-#' @export
+#' @noRd
 design_wls <- function(x, z, w = NULL, tol = 1e-07, intercept = TRUE, sums = TRUE) {
     p <- ncol(x)
     cn <- colnames(x)

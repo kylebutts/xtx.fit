@@ -2,7 +2,7 @@
 ## or remote data, a design matrix or a remote design, turned into the
 ## design of the rows used and the response, weights, offset and subset as
 ## columns over them (vectors in memory; in SQL remotely, or evaluated in R
-## into a temporary table: design_remote_frame() of xtx), with one code path for
+## into a temporary table: the remote path of xtx::design_frame()), with one code path for
 ## linear models, GLMs and fixed effects. Also design_exclude() (na.exclude
 ## remotely).
 
@@ -46,13 +46,13 @@
 #'   (`table`, `sql`, `engine`, `chunk_size`), as a named list; other names
 #'   are an error ("Unknown arguments").
 #' @param family `NULL` for a numeric response (a linear model), or a
-#'   [column_family()]: the response is then taken as [glm()] takes it (a
+#'   `column_family()`: the response is then taken as [glm()] takes it (a
 #'   factor, a two-column matrix of successes and failures), and its columns
 #'   are returned as `cols`.
 #' @param fe `NULL`, or a named list of character vectors: the variables of
 #'   each fixed effect (several for an interaction). Rows with a missing value
 #'   in them are dropped, and their values over the rows are returned as
-#'   `keys` (for [design_absorb_rows()]).
+#'   `keys` (for `design_absorb_rows()`).
 #' @param cluster `NULL`, or the name of a cluster variable (as `fe`).
 #' @param frame The fit's own environment ([environment()]), from which the
 #'   vectors given with a design matrix are taken.
@@ -74,7 +74,7 @@
 #' P <- fit(y ~ x, d, weights = w)
 #' dim(P$x)
 #' all.equal(P$w, d$w)
-#' @export
+#' @noRd
 design_problem <- function(call, env, formula, data = NULL, contrasts = NULL, dots = list(), family = NULL,
                            fe = NULL, cluster = NULL, frame = NULL) {
     P <- if (inherits(formula, "xtx_matrix")) {
@@ -83,7 +83,7 @@ design_problem <- function(call, env, formula, data = NULL, contrasts = NULL, do
     } else if (inherits(formula, "xtx_remote")) {
         xf_problem_rdesign(formula, if (is.null(family)) call[["y"]] else xf_frame_arg(call, frame, "y"),
                            call[["weights"]], call[["offset"]], env, family)
-    } else if (!is.null(data) && is_remote_source(data)) {
+    } else if (xf_is_remote_data(data)) {
         xf_problem_remote(call, env, formula, data, contrasts, dots, family, fe, cluster)
     } else {
         if (length(dots)) stop("Unknown arguments: ", paste(names(dots), collapse = ", "), call. = FALSE)
@@ -143,6 +143,7 @@ xf_problem_design <- function(y, weights, offset, x, family) {
 ## (successes and failures); NULL: the response of the design's formula).
 xf_problem_rdesign <- function(D, y, weights, offset, env, family) {
     if (!is.null(D$scale)) stop("Fit an unscaled remote design, with `weights` naming a column.", call. = FALSE)
+    intercept <- attr(D$plan$terms, "intercept") > 0L && !isTRUE(D$plan$drop_intercept)
     if (is.null(family)) {
         if (is.null(y)) {
             if (is.null(D$response))
@@ -153,7 +154,11 @@ xf_problem_rdesign <- function(D, y, weights, offset, env, family) {
                 stop("The response of a remote fit must be a numeric variable with a SQL translation.", call. = FALSE)
             y <- DBI::SQL(v$sql)
         }
-        resp <- list(args = list(y = y), present = character(), cbind = FALSE)
+        r <- design_resolve(D, list(y = y, weights = weights, offset = offset), env)
+        ## (a linear model names the expressions evaluated in R)
+        if (length(r$evaluated))
+            message(xf_untranslated_msg(r$evaluated), ": evaluated in R, in batches of rows.")
+        resp <- list(y = r$cols$y, cbind = FALSE)
     } else {
         if (!identical(D$na, "omit"))
             stop("Fit a remote design built with `na.action = na.omit` (or from a formula).", call. = FALSE)
@@ -168,18 +173,12 @@ xf_problem_rdesign <- function(D, y, weights, offset, env, family) {
             stop("With a remote design, give `y`, the name of the response column (or use a design with a response).",
                  call. = FALSE)
         }
-        resp <- xf_glm_remote_response(lhs, D$src$types, xf_con(D))
-        xf_glm_check_arity(resp)
+        ## (the response by the types of its columns, as on remote data)
+        r <- design_resolve(D, list(weights = weights, offset = offset), env, response = lhs)
+        resp <- xf_remote_response(r$response, family)
     }
-    intercept <- attr(D$plan$terms, "intercept") > 0L && !isTRUE(D$plan$drop_intercept)
-    r <- design_resolve(D, c(resp$args, list(weights = weights, offset = offset)), env)
-    ## (a linear model names the expressions evaluated in R)
-    if (is.null(family) && length(r$evaluated))
-        message(xf_untranslated_msg(r$evaluated), ": evaluated in R, in batches of rows.")
     D <- r$x
-    xf_glm_check_factor(resp, family)
-    list(x = D, y = if (length(resp$present)) xf_glm_remote_factor(D, resp$present) else r$cols$y,
-         w = r$cols$weights, off = r$cols$offset, resp = list(a = r$cols$a, b = r$cols$b, cbind = resp$cbind),
+    list(x = D, y = resp$y, w = r$cols$weights, off = r$cols$offset, resp = resp[c("a", "b", "cbind")],
          exclude = FALSE, nall = D$n, contrasts = D$plan$contrasts, xlevels = D$plan$xlevels, env = env,
          intercept = intercept, offset_call = offset)
 }
@@ -258,161 +257,96 @@ xf_fe_main_terms <- function(mt_aug, main) {
     mt
 }
 
-## Remotely: the remote design of the right-hand side, and the response,
-## weights, offset and subset (linear models without FE) resolved as
-## columns (design_remote_frame()), on the rows where the model, FE and cluster
-## variables, the response, weights and offset are present, as the model
-## frame in memory. A GLM's response: xf_glm_remote_response() (a factor
-## as 0/1, the columns of cbind(a, b) as `resp`). The errors are those of
-## the in-memory path, in its order (xf_remote_types()): the types of the
-## columns before their SQL translation; the lengths (arguments evaluated
-## in R that give matrices) and the response of a GLM or an FE fit once
-## the rows are known.
+## Remotely: the remote frame of the model (the remote path of
+## xtx::design_frame()): the remote design of the right-hand side, and the
+## response, weights, offset and subset (linear models without FE) as
+## columns, on the rows where the model, FE and cluster variables, the
+## response, weights and offset are present, as the model frame in memory.
+## The frame returns the response whatever its type (a factor, the columns
+## of cbind(a, b)): what a fit makes of it is decided here
+## (xf_remote_response()). The errors are those of the in-memory path, in
+## its order: a formula without a response and a linear model with
+## several (seen on the formula, before the frame); in the frame, the types
+## of the columns given as weights and offset, before their SQL
+## translation; then the response of a linear model without FE, the lengths
+## (arguments evaluated in R that give matrices) and the response of a GLM
+## or an FE fit, once the rows are known.
 xf_problem_remote <- function(call, env, formula, source, contrasts, dots, family, fe, cluster) {
-    ## (the callers check the kind: checks.R of xtx.fit)
-    na <- if (is.null(call$na.action)) "omit" else xf_problem_na_kind(eval(call$na.action, env))
     ## (unknown arguments first, as in memory)
     nms <- names(dots) %||% rep("", length(dots))
     if (any(!nms %in% xf_remote_keys))
         stop("Unknown arguments: ", paste(nms[!nms %in% xf_remote_keys], collapse = ", "), call. = FALSE)
-    xf_need_duckdb()
-    src <- design_source(source, dots$table, dots$sql)
     lm <- is.null(family) && is.null(fe)
-    ## (the response, weights, offset and subset are evaluated in the
-    ## formula's environment, as model.frame() does in memory)
-    fenv <- environment(formula) %||% env
-    tt <- stats::terms(formula, data = src$proto)
-    if (attr(tt, "response") == 0L) stop("The formula has no response.", call. = FALSE)
-    lhs <- attr(tt, "variables")[[attr(tt, "response") + 1L]]
-    resp <- if (!is.null(family)) xf_glm_remote_response(lhs, src$types, src$holder$con)
-            else list(args = list(y = lhs), present = character(), cbind = FALSE)
+    lhs <- if (inherits(formula, "formula") && length(formula) == 3L) formula[[2L]]
+    if (inherits(formula, "formula") && is.null(lhs)) stop("The formula has no response.", call. = FALSE)
     ## a linear model has one response, as in memory (a matrix response
-    ## evaluated in R gives the same error, design_remote_frame())
-    mresp <- if (is.null(family)) "Multivariate responses are not supported."
-    if (!is.null(mresp) && is.call(lhs) && identical(lhs[[1L]], as.name("cbind")) && length(lhs) > 2L)
-        stop(mresp, call. = FALSE)
-    tv <- xf_terms_vars(tt)
-    offt <- lapply(attr(tt, "offset"), function(k) tv$exprs[[k]][[2L]])
-    late <- xf_remote_types(src$types, resp$args$y, call$weights, call$offset, offt, family, lm)
-    if (!is.null(late)) {
-        ## (a response column of the wrong type, reported below as in
-        ## memory: until then it only selects the rows where it is present)
-        resp$extra <- c(resp$extra, as.character(resp$args$y))
-        resp$args$y <- NULL
-    }
-    args <- c(resp$args, list(weights = call$weights, offset = call$offset, subset = if (is.null(family)) call$subset))
-    r <- design_remote_frame(formula, src, args, fenv, dots, contrasts, logical = "subset",
-                       present = unique(c(unlist(fe, use.names = FALSE), cluster, resp$present, resp$extra)),
-                       na = na, mresp = mresp)
-    D <- r$x
+    ## evaluated in R gives the same error, below)
+    if (is.null(family) && is.call(lhs) && identical(lhs[[1L]], as.name("cbind")) && length(lhs) > 2L)
+        stop("Multivariate responses are not supported.", call. = FALSE)
+    ## the call of design_frame(): the formula (with FE, that of the main
+    ## terms) and the data as values, `weights`, `offset`, `subset` (linear
+    ## models) and `na.action` as the fit received them (evaluated in the
+    ## formula's environment, as model.frame() does in memory), the FE and
+    ## cluster variables as columns that must be present
+    given <- intersect(c("weights", "offset", if (is.null(family)) "subset", "na.action"), names(call))
+    fc <- as.call(c(list(quote(xtx::design_frame), formula = formula, data = source), as.list(call)[given],
+                    lapply(unique(c(unlist(fe, use.names = FALSE), cluster)), as.name),
+                    list(contrasts = contrasts), dots))
+    fr <- eval(fc, env)
+    if (!inherits(fr, "xtx_remote_frame")) stop("`data` is not remote data.", call. = FALSE)
+    D <- fr$x
+    tt <- fr$terms
+    if (attr(tt, "response") == 0L) stop("The formula has no response.", call. = FALSE)
+    if (lm) xf_remote_response_check(fr$response, family)
     ## weights or an offset with several columns: the errors of the
     ## in-memory path, with the number of rows used
-    if (r$wk > 1L) stop(xf_scale_length_msg(D$n), call. = FALSE)
-    if (r$offk > 1L) xf_offset_length(r$offk * D$n, D$n, lm)
-    xf_glm_check_arity(resp)
-    xf_glm_check_factor(resp, family)
-    if (!is.null(late)) stop(late, call. = FALSE)
-    y <- if (length(resp$present)) xf_glm_remote_factor(D, resp$present) else r$cols$y
-    list(x = D, y = y, w = r$cols$weights, off = r$off, resp = list(a = r$cols$a, b = r$cols$b, cbind = resp$cbind),
-         na.action = NULL, exclude = na == "exclude", rows = NULL, nall = D$n,
-         terms = tt, formula = formula, contrasts = D$plan$contrasts,
-         xlevels = D$plan$xlevels, env = fenv, intercept = attr(tt, "intercept") > 0L)
+    if (fr$ncol[["weights"]] > 1L) stop(xf_scale_length_msg(D$n), call. = FALSE)
+    if (fr$ncol[["offset"]] > 1L) xf_offset_length(fr$ncol[["offset"]] * D$n, D$n, lm)
+    resp <- xf_remote_response(fr$response, family)
+    list(x = D, y = resp$y, w = fr$weights, off = fr$offset, resp = resp[c("a", "b", "cbind")],
+         na.action = NULL, exclude = fr$na.action == "exclude", rows = NULL, nall = D$n,
+         terms = tt, formula = formula, contrasts = fr$contrasts,
+         xlevels = fr$xlevels, env = environment(formula) %||% env, intercept = attr(tt, "intercept") > 0L)
 }
 
-## The types of the columns that a fit on remote data takes as its
-## response (`y`), `weights` and `offset` (and the expressions of its
-## offset() terms, `offt`), checked before their SQL translation, with the
-## errors of the in-memory path (lm(), glm(), model.offset()) in its order:
-## a linear model's response (without FE), the weights, the offset. Only
-## bare names of columns are checked here (an expression over a column of
-## the wrong type fails when evaluated, as in memory). Returns the error of
-## a response of the wrong type that the in-memory path reports later
-## (with FE or for a GLM: after the lengths of the weights and offset), or
-## NULL.
-xf_remote_types <- function(types, y, weights, offset, offt, family, lm) {
-    ty <- function(e) if (is.name(e) && as.character(e) %in% names(types)) types[[as.character(e)]] else NA_character_
-    num <- c("double", "integer")
-    yt <- ty(y)
-    ## (a GLM's character, factor and logical responses are not `y`:
-    ## xf_glm_remote_response())
-    ymsg <- if (is.na(yt)) NULL
-            else if (is.null(family)) { if (!yt %in% c(num, "logical")) "The response must be numeric." }
-            else if (yt == "other") "The response must be numeric, logical or a factor."
-    if (lm && !is.null(ymsg)) stop(ymsg, call. = FALSE)
-    wt <- ty(weights)
-    if (!is.na(wt) && !wt %in% num) stop("'weights' must be a numeric vector", call. = FALSE)
-    omsg <- xf_offset_type_msg(ty(offset), vapply(offt, ty, ""))
-    if (!is.null(omsg)) stop(omsg, call. = FALSE)
-    ymsg
-}
-
-## The error of model.offset() for an `offset` argument and offset() terms
-## of these column types (NA: not a column, taken as numeric), or NULL: the
-## argument alone must be numeric; with offset() terms, model.offset()
-## adds them up (`+` fails on text, gives NA on a factor) and the sum must
-## be numeric.
-xf_offset_type_msg <- function(arg, terms) {
-    num <- c("double", "integer")
-    if (!length(terms)) return(if (!is.na(arg) && !arg %in% num) "'offset' must be numeric")
-    s <- if (is.na(arg)) "double" else arg
-    for (t in terms) {
-        if (is.na(t)) t <- "double"
-        if ("character" %in% c(s, t)) return("non-numeric argument to binary operator")
-        s <- if ("factor" %in% c(s, t)) "logical" else if ("other" %in% c(s, t)) "other"
-             else if (s == "logical" && t == "logical") "integer" else "double"
+## The response of a remote frame (`resp`: the `response` of
+## xtx::design_frame() on remote data, or of xtx::design_resolve()), which
+## has any type, checked for a fit: a linear model (`k` NULL) takes a
+## numeric or logical response of one column; a GLM also a factor (with a
+## binomial family) or cbind() of two columns. The messages are those of
+## the in-memory path (xf_fit_response(), xf_glm_mem_cols()).
+xf_remote_response_check <- function(resp, k) {
+    num <- resp$kind %in% c("numeric", "logical")
+    if (is.null(k)) {
+        ## (cbind() of a factor column: its codes, as in memory)
+        one <- resp$kind == "matrix" && resp$ncol == 1L && length(resp$cols) == 1L
+        if (!num && !one && !(resp$kind == "matrix" && resp$ncol > 1L))
+            stop("The response must be numeric.", call. = FALSE)
+        if (resp$ncol > 1L) stop("Multivariate responses are not supported.", call. = FALSE)
+        return(invisible())
     }
-    if (!s %in% num) "'offset' must be numeric"
-}
-
-## The response of a remote GLM as arguments: list(args, present (a
-## factor response), cbind, ncol (the columns of cbind()), extra (columns
-## of cbind() beyond two, which only select rows)). cbind() of one column
-## is that column, as a one-column matrix in memory (xf_glm_mem_cols();
-## but cbind() of a factor gives its codes there: refused); of more than
-## two, an error once the rows are known (xf_glm_check_arity()), as in
-## memory.
-xf_glm_remote_response <- function(lhs, types, con) {
-    cols <- function(es) vapply(Filter(function(e) is.name(e) && as.character(e) %in% names(types), es),
-                                as.character, "")
-    if (is.call(lhs) && identical(lhs[[1L]], as.name("cbind"))) {
-        if (length(lhs) == 2L && !(is.name(lhs[[2L]]) && isTRUE(types[as.character(lhs[[2L]])] == "factor")))
-            return(xf_glm_remote_response(lhs[[2L]], types, con))
-        if (length(lhs) < 3L)
-            return(list(args = list(), present = character(), cbind = TRUE, ncol = length(lhs) - 1L,
-                        extra = cols(as.list(lhs)[-1L])))
-        return(list(args = list(a = lhs[[2L]], b = lhs[[3L]]), present = character(), cbind = TRUE,
-                    ncol = length(lhs) - 1L, extra = cols(as.list(lhs)[-(1:3)])))
-    }
-    if (is.name(lhs) && isTRUE(types[as.character(lhs)] %in% c("character", "factor")))
-        return(list(args = list(), present = as.character(lhs), cbind = FALSE))
-    if (is.name(lhs) && isTRUE(types[as.character(lhs)] == "logical"))
-        lhs <- DBI::SQL(sprintf("CAST(s.%s AS DOUBLE)", DBI::dbQuoteIdentifier(con, as.character(lhs))))
-    list(args = list(y = lhs), present = character(), cbind = FALSE)
-}
-
-## cbind() with more than two columns (xf_glm_remote_response()): the
-## error of the in-memory path (xf_glm_mem_cols()).
-xf_glm_check_arity <- function(resp) {
-    if (isTRUE(resp$cbind) && resp$ncol != 2L)
+    ## cbind() with other than two columns
+    if (resp$kind == "matrix" && resp$ncol != 2L)
         stop("A two-column response needs two columns (successes and failures).", call. = FALSE)
+    if (resp$kind == "factor" && !k$binomial) stop("A factor response needs a binomial family.", call. = FALSE)
+    if (resp$kind == "other") stop("The response must be numeric, logical or a factor.", call. = FALSE)
+    ## (an expression evaluated in R that gives a matrix: remotely the two
+    ## columns are named)
+    if (num && resp$ncol > 1L)
+        stop("Remotely, give a two-column response as cbind() of two columns (successes and failures).",
+             call. = FALSE)
+    invisible()
 }
 
-## A character or factor response (xf_glm_remote_response()) needs a
-## binomial family, as in memory (xf_glm_mem_cols()).
-xf_glm_check_factor <- function(resp, k) {
-    if (length(resp$present) && !is.null(k) && !k$binomial)
-        stop("A factor response needs a binomial family.", call. = FALSE)
-}
-
-## A character or factor response as a column: 0 for the first level of the
-## rows used, 1 for the others.
-xf_glm_remote_factor <- function(D, col) {
-    q <- xf_qi(D, col)
-    vals <- xf_query(D, sprintf("SELECT DISTINCT s.%s AS v FROM (%s) AS s WHERE %s", q, D$src$select, D$filter))$v
-    proto <- D$src$proto[[col]]
-    f <- if (is.factor(proto)) factor(as.character(vals), levels = levels(proto)) else factor(vals)
-    first <- DBI::dbQuoteString(xf_con(D), levels(droplevels(f))[1L])
-    design_column(D, DBI::SQL(sprintf("CASE WHEN CAST(s.%s AS VARCHAR) = %s THEN 0 ELSE 1 END", q, first)))
+## The response of a remote frame as the columns of a fit: list(y, a, b,
+## cbind). A character or factor response is 0 for the first level of the
+## rows used, 1 for the others (as glm() takes a factor); the columns of
+## cbind(a, b) are `a` and `b`.
+xf_remote_response <- function(resp, k) {
+    xf_remote_response_check(resp, k)
+    if (resp$kind == "matrix" && is.null(k)) return(list(y = resp$cols[[1L]], cbind = FALSE))
+    if (resp$kind == "matrix") return(list(a = resp$cols[[1L]], b = resp$cols[[2L]], cbind = TRUE))
+    list(y = if (resp$kind == "factor") col_ifelse(resp$y == resp$levels[1L], 0, 1) else resp$y, cbind = FALSE)
 }
 
 
@@ -472,7 +406,7 @@ xf_fe_keys <- function(x, fe, cluster, data = NULL) {
 #' @param ... Not used.
 #' @return `design_exclude()`: an object of class `xtx_remote_exclude`.
 #'   The methods: a `xtx_remote_table` (the name of a temporary view), or `x`.
-#' @export
+#' @noRd
 design_exclude <- function(x) {
     if (!inherits(x, "xtx_remote")) stop("`x` must be a remote design.", call. = FALSE)
     xf_remote_exclude(x)
@@ -481,7 +415,7 @@ design_exclude <- function(x) {
 ## (see design_exclude())
 xf_remote_exclude <- function(D) structure(list(design = D), class = "xtx_remote_exclude")
 
-#' @rdname design_exclude
+#' @noRd
 #' @exportS3Method stats::napredict
 napredict.xtx_remote_exclude <- function(omit, x, ...) {
     if (!inherits(x, "xtx_remote_table")) return(x)
@@ -494,7 +428,7 @@ napredict.xtx_remote_exclude <- function(omit, x, ...) {
     structure(name, class = "xtx_remote_table", connection = con, holder = attr(x, "holder"))
 }
 
-#' @rdname design_exclude
+#' @noRd
 #' @exportS3Method stats::naresid
 naresid.xtx_remote_exclude <- function(omit, x, ...) napredict.xtx_remote_exclude(omit, x, ...)
 
@@ -562,16 +496,4 @@ xf_glm_check_design <- function(cols) {
     if (bad[1L]) stop("NA/NaN/Inf in 'y'", call. = FALSE)
     if (bad[2L]) stop("NA/NaN/Inf in 'weights'", call. = FALSE)
     if (bad[3L]) stop("NA/NaN/Inf in 'offset'", call. = FALSE)
-}
-
-
-## na.action of remote data as one of "omit", "exclude", "fail", "pass"
-## (the fits check it first, with their messages).
-xf_problem_na_kind <- function(na.action) {
-    if (is.null(na.action)) return("omit")
-    for (nm in c("omit", "exclude", "fail", "pass")) {
-        f <- get(paste0("na.", nm), envir = asNamespace("stats"))
-        if (identical(na.action, f) || identical(na.action, paste0("na.", nm))) return(nm)
-    }
-    stop("`na.action` must be na.omit, na.exclude, na.fail, na.pass.", call. = FALSE)
 }

@@ -292,7 +292,7 @@ expect_true(grepl("fitted with type", msg))
 spec <- design_matrix(design_matrix(y ~ x + f, dt), newdata = NULL)
 expect_error(design_matrix(spec, nd_bad), msg, fixed = TRUE)
 expect_error(design_matrix(design_matrix(y ~ x + f, dt), nd_bad), msg, fixed = TRUE)
-expect_error(design_matrix(design_plan(y ~ x + f, dt), nd_bad), msg, fixed = TRUE)
+expect_error(design_matrix(plan_of(y ~ x + f, dt), nd_bad), msg, fixed = TRUE)
 fit <- lm_xtx(y ~ x + f, dt)
 expect_error(predict(fit, nd_bad), msg, fixed = TRUE)
 # the plan's fast path is learned from good data, then gets bad data

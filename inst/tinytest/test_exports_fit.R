@@ -1,5 +1,5 @@
 ## The API that the fitting code uses (Kata design.matrix#qzqj):
-## design_problem(), design_resolve(), is_remote_source(), design_wls(),
+## design_problem(), design_resolve(), design_wls(),
 ## design_patterns(fit =, check =), design_output(), design_exclude(),
 ## column_family(), col_irls_working(), col_const(), cbind() and
 ## rowSums() of columns, col_compute(table = FALSE), col_sums() with one
@@ -7,10 +7,23 @@
 ## design_absorb_rows(), design_absorb_fitted(), absorb_control(),
 ## design_center(), design_uncenter(), design_groups(levels =). In memory
 ## and on DuckDB, against base R, lm(), glm() families and dense dummies.
-## Only exported functions.
+## Only exported functions of xtx; the layers of xtx.fit are internal.
 source("helpers.R")
 library(xtx)
 library(xtx.fit)
+nf <- asNamespace("xtx.fit")
+## (the layers of the fits are internal to xtx.fit: reached through its namespace)
+design_wls <- nf$design_wls
+design_problem <- nf$design_problem
+design_exclude <- nf$design_exclude
+column_family <- nf$column_family
+col_irls_working <- nf$col_irls_working
+design_absorb_wls <- nf$design_absorb_wls
+design_absorb_rows <- nf$design_absorb_rows
+design_absorb_fitted <- nf$design_absorb_fitted
+design_absorb <- nf$design_absorb
+design_uncenter <- nf$design_uncenter
+absorb_control <- nf$absorb_control
 
 same <- function(a, b, tol = 1e-8) isTRUE(all.equal(as.vector(a), as.vector(b), tolerance = tol))
 
@@ -24,9 +37,10 @@ d$yp <- rpois(n, exp(0.3 * d$x))
 ## a singleton level of a
 d$a[1] <- 99L
 
-## ---- is_remote_source(), design_resolve() ----
-expect_false(is_remote_source(d))
-expect_false(is_remote_source(1))
+## ---- remote data or not, design_resolve() ----
+expect_false(nf$xf_is_remote_data(d))
+expect_false(nf$xf_is_remote_data(1))
+expect_false(nf$xf_is_remote_data(NULL))
 M <- design_matrix(y ~ x + f, d)
 expect_equal(design_resolve(M, list(w = quote(2 * w), z = NULL), environment(), data = d)$cols$w, 2 * d$w)
 
@@ -173,7 +187,8 @@ expect_true(same(design_absorb_fitted(Mn, c(0, 0, 0, 0, 0), list(seq_len(g$G)), 
 if (requireNamespace("duckdb", quietly = TRUE)) {
     con <- test_con()
     DBI::dbWriteTable(con, "d", d)
-    expect_true(is_remote_source(con))
+    expect_true(nf$xf_is_remote_data(con))
+    expect_true(nf$xf_is_remote_data("a.parquet"))
     R <- design_matrix(y ~ x + f, con, table = "d")
     yr <- design_column(R, "y")
     wr <- design_column(R, "w")

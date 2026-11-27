@@ -25,14 +25,6 @@ xf_deparse2 <- function(x) {
           collapse = " ")
 }
 
-## Variables of a terms object, with their predvars.
-xf_terms_vars <- function(tt) {
-    vars <- as.list(attr(tt, "variables"))[-1L]
-    pv <- attr(tt, "predvars")
-    exprs <- if (is.null(pv)) vars else as.list(pv)[-1L]
-    list(names = vapply(vars, xf_deparse2, ""), exprs = exprs, calls = vars)
-}
-
 ## The expressions of a fit that SQL cannot compute, as one message:
 ## "weights `myfun(x)` cannot be translated to SQL (myfun() has no SQL
 ## translation)".
@@ -52,21 +44,14 @@ xf_remote_column <- function(D, x, what, several = FALSE) {
     x
 }
 
-xf_need_duckdb <- function() {
-    for (p in c("DBI", "duckdb")) {
-        if (!requireNamespace(p, quietly = TRUE))
-            stop(sprintf("Remote designs need the '%s' package.", p), call. = FALSE)
-    }
-}
-
-xf_con <- function(D) D$src$holder$con
-
-xf_qi <- function(D, x) as.character(DBI::dbQuoteIdentifier(xf_con(D), x))
-
-## Run a query (with the option xtx.remote_debug, print it).
-xf_query <- function(D, sql) {
-    if (isTRUE(getOption("xtx.remote_debug"))) message(sql)
-    DBI::dbGetQuery(xf_con(D), sql)
+## Is `x` remote data: a DBI connection, or the paths of Parquet files (a
+## character vector is never the data of a model frame)? The rule of
+## xtx::design_matrix() and xtx::design_frame(). The input stage needs it
+## before it calls design_frame(), since the calls differ: in memory, the
+## call of model.frame() as lm() makes it; remotely, the variables of fixed
+## effects, the contrasts and `table`, `sql`, `engine`, `chunk_size` too.
+xf_is_remote_data <- function(x) {
+    inherits(x, "DBIConnection") || (is.character(x) && length(x) > 0L && is.null(dim(x)))
 }
 
 
@@ -99,8 +84,6 @@ xf_dnorm <- function(x) col_math(x, "dnorm")
 xf_pcauchy <- function(x) col_math(x, "pcauchy")
 ## the logarithm of values known to be positive
 xf_log_positive <- function(x) col_math(x, "log_positive")
-## 1 - exp(-x) for x >= 0
-xf_one_minus_exp_neg <- function(x) col_math(x, "one_minus_exp_neg")
 
 ## The sum of a column over the rows (NA when a value is missing).
 xf_sum <- function(x) as.double(unname(col_sums(x)))
@@ -115,7 +98,7 @@ xf_count <- function(cond, negate = FALSE) {
         if (anyNA(cond)) cond <- !is.na(cond) & cond
         return(if (negate) !cond else cond)
     }
-    if (negate) col_ifelse(cond & !is.na(cond), 0, 1) else col_ifelse(cond & !is.na(cond), 1, 0)
+    if (negate) col_ifelse(cond, 0, 1, missing = 1) else col_ifelse(cond, 1, 0, missing = 0)
 }
 
 ## X'y of the rows as they are: remotely without the compression of rows

@@ -8,25 +8,23 @@
 #' The same code fits data frames, design matrices and remote data (DuckDB
 #' tables or queries, Parquet files; see [remote_fits]).
 #'
-#' The package holds everything that is about fitting: the input stage
-#' ([design_problem()]), weighted least squares ([design_wls()]), the
-#' absorption of fixed effects ([design_absorb()]), GLM families as
-#' functions of columns ([column_family()]) and the fits themselves. It
-#' reaches 'xtx' only through its documented, exported functions: the
-#' design matrices, their products and decompositions, the columns and
-#' groupings, and the compression of rows that share a design pattern
-#' ([xtx::design_patterns()]).
+#' The package holds everything that is about fitting: the input stage,
+#' weighted least squares, the absorption of fixed effects, GLM families as
+#' functions of columns and the fits themselves. It reaches 'xtx' only
+#' through its documented, exported functions: the design matrices, their
+#' products and decompositions, the columns and groupings, the model frames
+#' ([xtx::design_frame()]) and the compression of rows that share a design
+#' pattern ([xtx::design_patterns()]).
 #' @useDynLib xtx.fit, .registration = TRUE, .fixes = "C_"
 #' @keywords internal
 "_PACKAGE"
 
 #' @importFrom xtx col_compute col_const col_ifelse col_math col_pmax
-#'   col_pmin col_sums design_align design_center design_column
-#'   design_group_sums design_groups design_key design_matrix design_moments
-#'   design_output design_patterns design_remote_frame design_resolve
-#'   design_source design_subset design_threads group_codes group_crosstab
-#'   group_lookup group_nested group_sums is_remote_source key_codes
-#'   key_complete quadratic_diagonal pivoted_chol
+#'   col_pmin col_sums design_center design_column design_group_sums
+#'   design_groups design_key design_matrix design_moments design_output
+#'   design_patterns design_resolve design_subset design_threads
+#'   group_crosstab group_lookup group_nested group_sums key_codes
+#'   pivoted_chol quadratic_diagonal
 #' @importMethodsFrom xtx rowSums
 #' @import stats
 NULL

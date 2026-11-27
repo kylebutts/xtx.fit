@@ -62,7 +62,7 @@ xf_c_ls_sums <- function(z, f, w, intercept) {
 #' cf <- column_family(poisson())
 #' y <- c(0, 2, 5); eta <- log(c(1, 2, 4)); mu <- cf$linkinv(eta)
 #' col_irls_working(1, eta, mu, y, 0, cf$variance(mu), cf$mu_eta(eta, mu))
-#' @export
+#' @noRd
 col_irls_working <- function(W, eta, mu, y, off, v, me, table = FALSE) {
     if (xf_plain(W) && xf_plain(eta) && xf_plain(mu) && xf_plain(y) && xf_plain(off) &&
         xf_plain(v) && xf_plain(me)) {

@@ -3,7 +3,7 @@
 ## The fit side: formula and arguments, the fields of the fit, methods and
 ## predictions. The estimator (Frisch-Waugh-Lovell on aggregates, the
 ## reduced FE system and its solvers, the absorption operator, the removal
-## of singletons) is in absorb.R, reached through its exports
+## of singletons) is in absorb.R, reached through its functions
 ## (design_absorb_rows(), design_absorb_wls(), design_center(),
 ## design_uncenter(), design_absorb_fitted(), absorb_control()).
 

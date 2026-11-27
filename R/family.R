@@ -68,7 +68,7 @@ xf_glm_cf <- function(k) {
                  me = function(e) xf_pmax(xf_dnorm(e), eps))
         },
         cloglog = list(fun = function(m) log(-log(1 - m)),
-                       inv = function(e) xf_pmax(xf_pmin(xf_one_minus_exp_neg(exp(e)), 1 - eps), eps),
+                       inv = function(e) xf_pmax(xf_pmin((-expm1(-exp(e))), 1 - eps), eps),
                        me = function(e) {
                            e <- xf_pmin(e, 700)
                            xf_pmax(exp(e) * exp(-exp(e)), eps)
@@ -204,7 +204,7 @@ xf_glm_mu_eta <- function(cf, eta, mu) {
 #' all.equal(cf$linkinv(eta), binomial("probit")$linkinv(eta))
 #' all.equal(cf$dev(c(0, 1, 1), cf$linkinv(eta), 1),
 #'           binomial("probit")$dev.resids(c(0, 1, 1), cf$linkinv(eta), 1))
-#' @export
+#' @noRd
 column_family <- function(family) {
     if (is.character(family)) family <- get(family, mode = "function", envir = parent.frame())
     if (is.function(family)) family <- family()
@@ -225,7 +225,7 @@ column_family <- function(family) {
     structure(c(k, cf), class = "xtx_column_family")
 }
 
-#' @rdname column_family
+#' @noRd
 #' @param x A `xtx_column_family`.
 #' @param ... Not used.
 #' @export

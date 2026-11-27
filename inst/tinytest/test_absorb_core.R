@@ -8,6 +8,9 @@ library(xtx)
 library(xtx.fit)
 ns <- asNamespace("xtx")
 nf <- asNamespace("xtx.fit")
+## (the layers of the fits are internal to xtx.fit: reached through its namespace)
+design_absorb <- nf$design_absorb
+absorb_control <- nf$absorb_control
 
 # The kernel ----------------------------------------------------------------
 # FE's rule (ties drop) is the sequential rule of the former R loop

@@ -24,6 +24,8 @@ dgp <- function(n, type, seed = 42) {
 # same solution in fewer iterations, on both paths
 ns <- asNamespace("xtx")
 nf <- asNamespace("xtx.fit")
+## (the layers of the fits are internal to xtx.fit: reached through its namespace)
+absorb_control <- nf$absorb_control
 d <- dgp(30360, "simple")
 codes <- lapply(d[c("indiv_id", "year", "firm_id")], function(v) match(v, sort(unique(v))))
 G <- vapply(codes, max, 1L)

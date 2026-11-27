@@ -53,17 +53,6 @@ S3method(vcov,xtx_glm)
 S3method(vcov,xtx_glm_fe)
 S3method(vcov,xtx_lm)
 S3method(vcov,xtx_lm_fe)
-export(absorb_control)
-export(col_irls_working)
-export(column_family)
-export(design_absorb)
-export(design_absorb_fitted)
-export(design_absorb_rows)
-export(design_absorb_wls)
-export(design_exclude)
-export(design_problem)
-export(design_uncenter)
-export(design_wls)
 export(glm_xtx)
 export(lm_xtx)
 import(stats)
@@ -75,7 +64,6 @@ importFrom(xtx,
   col_pmax,
   col_pmin,
   col_sums,
-  design_align,
   design_center,
   design_column,
   design_group_sums,
@@ -85,19 +73,14 @@ importFrom(xtx,
   design_moments,
   design_output,
   design_patterns,
-  design_remote_frame,
   design_resolve,
-  design_source,
   design_subset,
   design_threads,
-  group_codes,
   group_crosstab,
   group_lookup,
   group_nested,
   group_sums,
-  is_remote_source,
   key_codes,
-  key_complete,
   pivoted_chol,
   quadratic_diagonal
 )

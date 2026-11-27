@@ -15,14 +15,13 @@ The same code fits data frames, design matrices and remote data (DuckDB
 tables or queries, Parquet files; see \link{remote_fits}).
 }
 \details{
-The package holds everything that is about fitting: the input stage
-(\code{\link[=design_problem]{design_problem()}}), weighted least squares (\code{\link[=design_wls]{design_wls()}}), the
-absorption of fixed effects (\code{\link[=design_absorb]{design_absorb()}}), GLM families as
-functions of columns (\code{\link[=column_family]{column_family()}}) and the fits themselves. It
-reaches 'xtx' only through its documented, exported functions: the
-design matrices, their products and decompositions, the columns and
-groupings, and the compression of rows that share a design pattern
-(\code{\link[xtx:design_patterns]{xtx::design_patterns()}}).
+The package holds everything that is about fitting: the input stage,
+weighted least squares, the absorption of fixed effects, GLM families as
+functions of columns and the fits themselves. It reaches 'xtx' only
+through its documented, exported functions: the design matrices, their
+products and decompositions, the columns and groupings, the model frames
+(\code{\link[xtx:design_frame]{xtx::design_frame()}}) and the compression of rows that share a design
+pattern (\code{\link[xtx:design_patterns]{xtx::design_patterns()}}).
 }
 \seealso{
 Useful links:

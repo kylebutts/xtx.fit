@@ -15,6 +15,10 @@ if (!requireNamespace("fixest", quietly = TRUE)) exit_file("fixest not installed
 source("helpers.R")
 library(xtx)
 library(xtx.fit)
+nf <- asNamespace("xtx.fit")
+## (the layers of the fits are internal to xtx.fit: reached through its namespace)
+design_absorb <- nf$design_absorb
+absorb_control <- nf$absorb_control
 remote <- requireNamespace("DBI", quietly = TRUE) && requireNamespace("duckdb", quietly = TRUE)
 
 TOL <- 1e-8

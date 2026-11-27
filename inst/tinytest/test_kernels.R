@@ -6,6 +6,9 @@ library(xtx)
 library(xtx.fit)
 ns <- asNamespace("xtx")
 nf <- asNamespace("xtx.fit")
+## (the layers of the fits are internal to xtx.fit: reached through its namespace)
+design_wls <- nf$design_wls
+col_irls_working <- nf$col_irls_working
 clf <- function(nm) get(paste0("C_", nm), nf)
 cl <- function(nm) get(paste0("C_", nm), ns)
 
