@@ -31,6 +31,8 @@ S3method(print,summary.xtx_glm)
 S3method(print,summary.xtx_glm_fe)
 S3method(print,summary.xtx_lm)
 S3method(print,summary.xtx_lm_fe)
+S3method(print,xtx_absorb)
+S3method(print,xtx_column_family)
 S3method(print,xtx_glm)
 S3method(print,xtx_glm_fe)
 S3method(print,xtx_lm)
@@ -39,6 +41,8 @@ S3method(residuals,xtx_glm)
 S3method(residuals,xtx_lm)
 S3method(residuals,xtx_lm_fe)
 S3method(sigma,xtx_lm)
+S3method(stats::napredict,xtx_remote_exclude)
+S3method(stats::naresid,xtx_remote_exclude)
 S3method(summary,xtx_glm)
 S3method(summary,xtx_glm_fe)
 S3method(summary,xtx_lm)
@@ -49,32 +53,53 @@ S3method(vcov,xtx_glm)
 S3method(vcov,xtx_glm_fe)
 S3method(vcov,xtx_lm)
 S3method(vcov,xtx_lm_fe)
+export(absorb_control)
+export(col_irls_working)
+export(column_family)
+export(design_absorb)
+export(design_absorb_fitted)
+export(design_absorb_rows)
+export(design_absorb_wls)
+export(design_exclude)
+export(design_problem)
+export(design_uncenter)
+export(design_wls)
 export(glm_xtx)
 export(lm_xtx)
 import(stats)
 importFrom(xtx,
-  absorb_control,
   col_compute,
   col_const,
   col_ifelse,
-  col_irls_working,
+  col_math,
   col_pmax,
+  col_pmin,
   col_sums,
-  column_family,
-  design_absorb_fitted,
-  design_absorb_rows,
-  design_absorb_wls,
+  design_align,
   design_center,
-  design_exclude,
+  design_column,
+  design_group_sums,
   design_groups,
+  design_key,
   design_matrix,
+  design_moments,
   design_output,
   design_patterns,
-  design_problem,
+  design_remote_frame,
   design_resolve,
-  design_uncenter,
-  design_wls,
+  design_source,
+  design_subset,
+  design_threads,
+  group_codes,
+  group_crosstab,
+  group_lookup,
+  group_nested,
+  group_sums,
   is_remote_source,
+  key_codes,
+  key_complete,
+  pivoted_chol,
   quadratic_diagonal
 )
 importMethodsFrom(xtx,rowSums)
+useDynLib(xtx.fit, .registration = TRUE, .fixes = "C_")

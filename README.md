@@ -8,9 +8,13 @@ without forming the dense model matrix. Results match `lm()`, `glm()` and
 data frames, `xtx` design matrices and remote data (DuckDB tables or
 queries, Parquet files), compressing rows that share a design pattern.
 
-The package is pure R: the products, the least squares, the absorption of
-fixed effects and the SQL all live in `xtx`, which `xtx.fit` reaches only
-through its exported functions.
+Everything that is about fitting lives here: the input stage
+(`design_problem()`), weighted least squares (`design_wls()`), GLM families
+as functions of columns (`column_family()`), the absorption of fixed
+effects (`design_absorb()`, with its solver in C) and the fits themselves.
+The design matrices, their products and decompositions, the columns and
+groupings and the SQL live in `xtx`, which `xtx.fit` reaches only through
+its exported functions.
 
 ## Installation
 

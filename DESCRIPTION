@@ -9,7 +9,9 @@ Authors@R:
            comment = c(ORCID = "0000-0003-2042-7063"))
 Description: Fits linear models and generalized linear models, with or
     without absorbed fixed effects, on the design matrices of the 'xtx'
-    package, without forming the dense model matrix. Results match those of
+    package, without forming the dense model matrix. Holds the fitting
+    layers themselves: the input stage, weighted least squares, families
+    as functions of columns and the absorption of fixed effects. Results match those of
     'stats::lm()', 'stats::glm()' and the fixed-effects estimators of
     'fixest' up to rounding. The same code fits data in memory and remote
     data (DuckDB tables or queries, Parquet files), with compression of rows
@@ -18,7 +20,7 @@ License: GPL (>= 2)
 URL: https://github.com/vincentarelbundock/xtx.fit
 BugReports: https://github.com/vincentarelbundock/xtx.fit/issues
 Depends: R (>= 4.4.0)
-Imports: xtx, checkmate, stats
+Imports: xtx, checkmate, Matrix, methods, stats
 Suggests: tinytest, DBI, duckdb, fixest, nlme, splines
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
