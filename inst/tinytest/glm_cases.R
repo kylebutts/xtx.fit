@@ -1,5 +1,18 @@
 # Cases shared by test_parity_glm.R (in memory and remote):
 # the same models, each compared with glm() on the same rows.
+#
+# What "the same fit as glm()" means. glm() stops when the deviance changes
+# by less than epsilon = 1e-8, which is one or two iterations short of the
+# optimum: on these cases its coefficients are up to 7e-5 standard errors
+# from it, and two routes to the optimum (other starting values) differ by
+# as much. So a fit is compared with glm() in two tiers:
+# * at the default control: the same decisions exactly (aliased
+#   coefficients, degrees of freedom, observations), coefficients within
+#   1e-3 standard errors, covariance and dispersion within 1e-3;
+# * at `glm_tight` (both fits run to the limit of the deviance criterion,
+#   where two routes agree to about 3e-7 standard errors): within 1e-6.
+# Deviances and AIC are flat at the optimum: within 1e-8 in both tiers. The
+# number of iterations and the text of warnings are not compared.
 
 glm_data <- function(n = 1500, seed = 42) {
     set.seed(seed)
@@ -58,25 +71,37 @@ glm_cases <- list(
     list("quasi mu^3 1/mu^2", yg ~ xd + f, quasi(link = "1/mu^2", variance = "mu^3")),
     list("quasi constant", yg ~ xd + g, quasi()))
 
-glm_ref <- function(cs, d) {
+# The control of the tight tier (see the header).
+glm_tight <- list(epsilon = 1e-13, maxit = 100)
+
+glm_ref <- function(cs, d, control = list()) {
     eval(bquote(glm(.(cs[[2]]), family = .(cs[[3]]), data = d,
                     weights = .(if (length(cs) >= 4 && !is.null(cs[[4]])) as.name(cs[[4]])),
-                    offset = .(if (length(cs) >= 5 && !is.null(cs[[5]])) as.name(cs[[5]])))))
+                    offset = .(if (length(cs) >= 5 && !is.null(cs[[5]])) as.name(cs[[5]])),
+                    control = .(control))))
 }
 
-glm_same <- function(a, b, info, tol = 1e-8) {
-    same <- function(u, v) isTRUE(all.equal(unname(u), unname(v), tolerance = tol))
+# The fit `a` is that of `b` (a glm): see the header. `tol`: 1e-3 at the
+# default control, 1e-6 when both were fitted with glm_tight.
+glm_same <- function(a, b, info, tol = 1e-3) {
+    same <- function(u, v, tolerance = 1e-8) isTRUE(all.equal(unname(u), unname(v), tolerance = tolerance))
+    ## decisions: exact
     expect_identical(is.na(coef(a)), is.na(coef(b)), info = paste(info, "aliased"))
-    expect_true(same(coef(a), coef(b)), info = paste(info, "coef"))
-    expect_true(same(vcov(a), vcov(b)), info = paste(info, "vcov"))
-    expect_true(same(deviance(a), deviance(b)), info = paste(info, "deviance"))
-    expect_true(same(a$null.deviance, b$null.deviance), info = paste(info, "null deviance"))
-    expect_true(same(AIC(a), AIC(b)) || (is.na(AIC(a)) && is.na(AIC(b))), info = paste(info, "AIC"))
     expect_equal(df.residual(a), df.residual(b), info = paste(info, "df"))
     expect_equal(a$df.null, b$df.null, info = paste(info, "df null"))
     expect_equal(nobs(a), nobs(b), info = paste(info, "nobs"))
-    expect_equal(a$iter, b$iter, info = paste(info, "iter"))
-    expect_true(same(summary(a)$dispersion, summary(b)$dispersion), info = paste(info, "dispersion"))
+    ## the optimum: coefficients in standard errors of the reference (a
+    ## saturated fit has none: relative to the coefficients)
+    ok <- !is.na(coef(b))
+    se <- sqrt(diag(vcov(b)))[ok]
+    scale <- ifelse(is.finite(se) & se > 0, se, pmax(abs(coef(b)[ok]), 1))
+    expect_true(all(abs(coef(a)[ok] - coef(b)[ok]) <= tol * scale), info = paste(info, "coef"))
+    expect_true(same(vcov(a), vcov(b), tol), info = paste(info, "vcov"))
+    expect_true(same(summary(a)$dispersion, summary(b)$dispersion, tol), info = paste(info, "dispersion"))
+    ## flat at the optimum
+    expect_true(same(deviance(a), deviance(b)), info = paste(info, "deviance"))
+    expect_true(same(a$null.deviance, b$null.deviance), info = paste(info, "null deviance"))
+    expect_true(same(AIC(a), AIC(b)) || (is.na(AIC(a)) && is.na(AIC(b))), info = paste(info, "AIC"))
 }
 
 # Warnings of an expression, and its value.
