@@ -174,7 +174,8 @@
 #'   `"singleton"`, `"infinite_coef"` or `"none"`; see *Fixed effects*.
 #' @param ... For remote data: `table`, `sql`, `engine` and `chunk_size`; see
 #'   [xtx::design_remote]. Otherwise not used.
-#' @return An object of class `"xtx_glm"`: a list with, among others,
+#' @return An object of class `c("xtx_glm", "xtx_fit")` (with fixed effects,
+#'   `"xtx_glm_fe"` first): a list with, among others,
 #'   `coefficients`, `deviance`, `null.deviance`, `aic`, `iter`, `converged`,
 #'   `boundary`, `df.residual`, `df.null`, `nobs`, `rank`, `pivot`, `R`,
 #'   `family`, `compressed`, `patterns`, `rows`, `spec`, `call` and `terms`.
@@ -222,23 +223,14 @@ glm_xtx <- function(formula, family = stats::gaussian, data, weights, na.action,
     data <- if (missing(data)) NULL else data
     ## fixed effects (fe_glm.R)
     if (fe)
-        return(xf_fe_glm(cl, parent.frame(), formula, family, data, start, control, contrasts, compress, model,
-                         vcov, fixef.rm, xf_dots(...)))
+        return(xf_fe_glm(cl, parent.frame(), formula, family, data, control, contrasts, model, vcov, fixef.rm,
+                         xf_dots(...)))
     ## the design and the columns of a data frame, remote data or a design
     ## matrix (problem.R)
     P <- xf_problem(cl, parent.frame(), formula, data, contrasts, xf_dots(...), family = cf, frame = environment())
-    fit <- xf_glm_fit(P$x, P$cols, family, start, control, P$intercept, compress)
-    fit$call <- cl
-    fit$terms <- P$terms
-    fit$formula <- P$formula
-    fit$contrasts <- P$contrasts
-    fit$xlevels <- P$xlevels
-    fit$na.action <- xf_na_result(P)
-    fit$offset_call <- P$offset_call
-    fit$env <- P$env
-    ## (the data of a remote fit or a fit on a design: always kept)
-    if (model) fit$model <- P$frame else if (!is.null(P$frame)) fit$data <- NULL
-    fit
+    est <- xf_glm_fit(P$x, P$cols, family, start, control, P$intercept, compress)
+    est$formula <- P$formula
+    xf_fit(est, P, cl, model, "xtx_glm", "SQL iterations")
 }
 
 ## The family, as glm() resolves it.
@@ -311,8 +303,8 @@ xf_start_msg <- "cannot find valid starting values: please specify some"
 
 ## ---- the fit ------------------------------------------------------------------
 
-## The fit of a design without fixed effects: on its patterns when rows
-## share them, else on its rows.
+## The fit of a design without fixed effects, on its patterns when rows
+## share them, else on its rows: the fields of the estimator (see xf_fit()).
 xf_glm_fit <- function(x, cols, family, start, control, intercept, compress) {
     cf <- xf_column_family(family)
     ck <- xf_glm_checks(cols, cf, start)
@@ -349,13 +341,9 @@ xf_glm_fit <- function(x, cols, family, start, control, intercept, compress) {
     }
     coef <- res$theta
     coef[res$fit$aliased] <- NA
-    out <- c(list(coefficients = stats::setNames(coef, colnames(x)), pivot = res$fit$pivot, R = res$fit$R, tol = tol),
-             xf_glm_result(res, u, rows, cols, family, cf, ck, control, intercept),
-             list(compressed = compressed, patterns = if (compressed) length(u$W) else ck$n, spec = xf_spec(x),
-                  method = if (compressed) "patterns" else if (inherits(x, "xtx_remote")) "SQL iterations",
-                  data = list(design = x, y = y, weights = w, offset = cols$off)))
-    class(out) <- "xtx_glm"
-    out
+    c(list(coefficients = stats::setNames(coef, colnames(x)), pivot = res$fit$pivot, R = res$fit$R, tol = tol),
+      xf_glm_result(res, u, rows, cols, family, cf, ck, control, intercept),
+      list(compressed = compressed, patterns = if (compressed) length(u$W) else ck$n))
 }
 
 ## The units of a design for the loop, its rows or its patterns: the
@@ -563,237 +551,4 @@ xf_glm_null <- function(u, cf, control, nobs, mu) {
     if (!res$conv)
         warning("fitting to calculate the null deviance did not converge -- increase 'maxit'?", call. = FALSE)
     res$dev
-}
-
-## The dispersion, as summary.glm() computes it (with its warning).
-xf_glm_dispersion <- function(object, warn = TRUE) {
-    fam <- object$family
-    if (!is.null(fam$dispersion) && !is.na(fam$dispersion)) return(list(value = fam$dispersion, est = FALSE))
-    if (fam$family %in% c("poisson", "binomial")) return(list(value = 1, est = FALSE))
-    df.r <- object$df.residual
-    if (df.r > 0) {
-        if (warn && isTRUE(object$zero_weights))
-            warning("observations with zero weight not used for calculating dispersion", call. = FALSE)
-        return(list(value = object$pearson / df.r, est = TRUE))
-    }
-    list(value = NaN, est = TRUE)
-}
-
-## ---- row-wise results ------------------------------------------------------
-
-## The kept rows of a fit: design and columns.
-xf_glm_rows <- function(object, what) {
-    if (is.null(object$data)) {
-        stop(sprintf("%s needs the fit's data: refit with `model = TRUE`, or use `predict(fit, newdata)`.", what),
-             call. = FALSE)
-    }
-    object$data
-}
-
-## Row-wise results: a vector in memory (the last column, named, padded by
-## pad(na.action)), a remote table remotely (design_output()).
-xf_glm_output <- function(x, cols, na_act, pad = stats::napredict) {
-    design_output(x, cols, na = na_act, memory = function(d) xf_na_pad(na_act, d[[ncol(d)]], x, pad))
-}
-
-## A linear predictor (with its NAs kept as NA by the inverse link).
-xf_glm_response <- function(cf, eta) col_ifelse(!is.na(eta), cf$linkinv(eta), eta)
-
-#' @export
-fitted.xtx_glm <- function(object, ...) {
-    d <- xf_glm_rows(object, "fitted()")
-    cf <- xf_column_family(object$family)
-    eta <- xf_glm_eta(object, d$design, d$offset, d$codes)
-    xf_glm_output(d$design, list(.fitted = cf$linkinv(eta)), object$na.action)
-}
-
-#' @export
-residuals.xtx_glm <- function(object, type = c("deviance", "pearson", "working", "response"), ...) {
-    type <- match.arg(type)
-    d <- xf_glm_rows(object, "residuals()")
-    cf <- xf_column_family(object$family)
-    eta <- xf_glm_eta(object, d$design, d$offset, d$codes)
-    mu <- cf$linkinv(eta)
-    y <- d$y
-    w <- d$weights
-    res <- switch(type,
-                  deviance = if (object$df.residual > 0) {
-                      ## (a NaN deviance stays NaN, as in R)
-                      dd <- sqrt(col_pmax(cf$dev(y, mu, w), 0))
-                      col_ifelse(y > mu, dd, -dd)
-                  } else 0 * mu,
-                  pearson = (y - mu) * sqrt(w) / sqrt(cf$variance(mu)),
-                  working = (y - mu) / cf$mu.eta(eta),
-                  response = y - mu)
-    xf_glm_output(d$design, list(.fitted = mu, .resid = res), object$na.action, pad = stats::naresid)
-}
-
-#' @param object A `"xtx_glm"` object.
-#' @param newdata A data frame of new observations, or remote data (a DuckDB
-#'   connection with `table` or `sql`, or Parquet paths). Omitted,
-#'   predictions are those of the fit's rows (which need `model = TRUE`).
-#' @param type `"link"` (the linear predictor) or `"response"` (the fitted
-#'   means).
-#' @rdname glm_xtx
-#' @export
-predict.xtx_glm <- function(object, newdata = NULL, type = c("link", "response"),
-                               na.action = stats::na.pass, ...) {
-    type <- match.arg(type)
-    cf <- xf_column_family(object$family)
-    if (is.null(newdata)) {
-        if (...length()) stop("Unknown arguments: ", paste(names(list(...)), collapse = ", "), call. = FALSE)
-        d <- xf_glm_rows(object, "predict() without `newdata`")
-        x <- d$design
-        off <- d$offset
-        keys <- d$codes
-        na_act <- object$na.action
-    } else {
-        ## (with fixed effects, every row of newdata is kept)
-        if (!is.null(object$fixef) && !identical(na.action, stats::na.pass))
-            stop("With fixed effects, predict() keeps every row of `newdata` (na.action = na.pass).", call. = FALSE)
-        nd <- xf_newdata(object, newdata, na.action, list(...))
-        x <- nd$D
-        off <- nd$off
-        ## (the FE levels of the new rows, coded against those of the fit)
-        keys <- if (!is.null(object$fixef)) xf_fe_new_keys(object, x, newdata)
-        na_act <- NULL
-        if (object$rank < length(object$coefficients))
-            warning("prediction from rank-deficient fit; consider predict(., rankdeficient=\"NA\")", call. = FALSE)
-    }
-    eta <- xf_glm_eta(object, x, off, keys)
-    xf_glm_output(x, list(.fitted = if (type == "response") xf_glm_response(cf, eta) else eta), na_act)
-}
-
-#' @export
-print.xtx_glm <- function(x, digits = max(3L, getOption("digits") - 3L), ...) {
-    cat("\nCall:  ", paste(deparse(x$call), sep = "\n", collapse = "\n"), "\n", sep = "")
-    xf_print_rows(x)
-    xf_print_coef(x, digits, none = "\nNo coefficients\n\n")
-    cat("\nDegrees of Freedom:", x$df.null, "Total (i.e. Null); ", x$df.residual, "Residual\n")
-    if (nzchar(mess <- stats::naprint(x$na.action))) cat("  (", mess, ")\n", sep = "")
-    cat("Null Deviance:\t   ", format(signif(x$null.deviance, digits)),
-        "\nResidual Deviance:", format(signif(x$deviance, digits)), "\tAIC:",
-        format(signif(x$aic, digits)))
-    cat("\n")
-    invisible(x)
-}
-
-#' @export
-coef.xtx_glm <- function(object, ...) object$coefficients
-
-#' @export
-vcov.xtx_glm <- function(object, complete = TRUE, ...) {
-    V <- xf_vcov(object, xf_glm_dispersion(object)$value)
-    if (!complete) {
-        keep <- !is.na(object$coefficients)
-        V <- V[keep, keep, drop = FALSE]
-    }
-    V
-}
-
-#' @export
-nobs.xtx_glm <- function(object, ...) object$nobs
-
-#' @export
-deviance.xtx_glm <- function(object, ...) object$deviance
-
-#' @export
-df.residual.xtx_glm <- function(object, ...) object$df.residual
-
-#' @export
-family.xtx_glm <- function(object, ...) object$family
-
-#' @export
-formula.xtx_glm <- function(x, ...) {
-    if (!is.null(x$formula)) return(x$formula)
-    if (is.null(x$terms)) return(NULL)
-    stats::formula(x$terms)
-}
-
-#' @export
-terms.xtx_glm <- function(x, ...) {
-    if (is.null(x$terms)) stop("The fit has no terms: it was not fitted from a formula.", call. = FALSE)
-    x$terms
-}
-
-#' @export
-model.frame.xtx_glm <- function(formula, ...) {
-    if (is.null(formula$model))
-        stop("The fit has no model frame: refit `glm_xtx()` with `model = TRUE`.", call. = FALSE)
-    formula$model
-}
-
-#' @export
-logLik.xtx_glm <- function(object, ...) {
-    fam <- object$family$family
-    dispersion <- object$family$dispersion
-    p <- object$rank
-    if (!is.null(dispersion)) {
-        if (is.na(dispersion)) p <- p + 1L
-    } else if (fam %in% c("gaussian", "Gamma", "inverse.gaussian")) {
-        p <- p + 1L
-    }
-    structure(p - object$aic / 2, nobs = object$rows, df = p, class = "logLik")
-}
-
-#' @export
-summary.xtx_glm <- function(object, dispersion = NULL, ...) {
-    if (is.null(dispersion)) {
-        d <- xf_glm_dispersion(object)
-        dispersion <- d$value
-        est.disp <- d$est
-    } else {
-        est.disp <- FALSE
-    }
-    df.r <- object$df.residual
-    aliased <- is.na(object$coefficients)
-    p <- object$rank
-    if (p > 0) {
-        keep <- object$pivot[seq_len(p)]
-        coef.p <- object$coefficients[keep]
-        covmat.unscaled <- chol2inv(object$R[seq_len(p), seq_len(p), drop = FALSE])
-        dimnames(covmat.unscaled) <- list(names(coef.p), names(coef.p))
-        covmat <- dispersion * covmat.unscaled
-        s.err <- sqrt(diag(covmat))
-        tvalue <- coef.p / s.err
-        dn <- c("Estimate", "Std. Error")
-        if (!est.disp) {
-            coef.table <- cbind(coef.p, s.err, tvalue, 2 * stats::pnorm(-abs(tvalue)))
-            dimnames(coef.table) <- list(names(coef.p), c(dn, "z value", "Pr(>|z|)"))
-        } else if (df.r > 0) {
-            coef.table <- cbind(coef.p, s.err, tvalue, 2 * stats::pt(-abs(tvalue), df.r))
-            dimnames(coef.table) <- list(names(coef.p), c(dn, "t value", "Pr(>|t|)"))
-        } else {
-            coef.table <- cbind(coef.p, NaN, NaN, NaN)
-            dimnames(coef.table) <- list(names(coef.p), c(dn, "t value", "Pr(>|t|)"))
-        }
-    } else {
-        coef.table <- matrix(NA_real_, 0L, 4L, dimnames = list(NULL, c("Estimate", "Std. Error", "t value", "Pr(>|t|)")))
-        covmat.unscaled <- covmat <- matrix(NA_real_, 0L, 0L)
-    }
-    ans <- c(object[c("call", "terms", "family", "deviance", "aic", "contrasts", "df.residual",
-                      "null.deviance", "df.null", "iter", "na.action", "compressed", "patterns",
-                      "rows", "method")],
-             list(coefficients = coef.table, aliased = aliased, dispersion = dispersion,
-                  df = c(object$rank, df.r, length(aliased)), cov.unscaled = covmat.unscaled,
-                  cov.scaled = covmat))
-    class(ans) <- "summary.xtx_glm"
-    ans
-}
-
-#' @export
-print.summary.xtx_glm <- function(x, digits = max(3L, getOption("digits") - 3L),
-                                     signif.stars = getOption("show.signif.stars"), ...) {
-    cat("\nCall:\n", paste(deparse(x$call), sep = "\n", collapse = "\n"), "\n", sep = "")
-    xf_print_rows(x)
-    xf_print_coefmat(x, digits, signif.stars, ...)
-    cat("\n(Dispersion parameter for ", x$family$family, " family taken to be ", format(x$dispersion),
-        ")\n\n", apply(cbind(paste(format(c("Null", "Residual"), justify = "right"), "deviance:"),
-                             format(unlist(x[c("null.deviance", "deviance")]), digits = max(5L, digits + 1L)),
-                             " on", format(unlist(x[c("df.null", "df.residual")])), " degrees of freedom\n"),
-                       1L, paste, collapse = " "), sep = "")
-    if (nzchar(mess <- stats::naprint(x$na.action))) cat("  (", mess, ")\n", sep = "")
-    cat("AIC: ", format(x$aic, digits = max(4L, digits + 1L)), "\n\n",
-        "Number of Fisher Scoring iterations: ", x$iter, "\n\n", sep = "")
-    invisible(x)
 }

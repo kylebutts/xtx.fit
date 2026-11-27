@@ -54,7 +54,7 @@ xf_glm_cf <- function(k) {
     ## xf_glm_checks(), xf_irls() stops at non-finite coefficients, a
     ## non-finite `start` is refused by xf_mult()); in fitted()
     ## and residuals() it is that of the fit's rows; predict() applies the
-    ## inverse link only where eta is present (xf_glm_response()). On finite
+    ## inverse link only where eta is present. On finite
     ## (or infinite) eta, exp(), dnorm(), pnorm() and the like are never NA
     ## or NaN either.
     link <- switch(k$link,

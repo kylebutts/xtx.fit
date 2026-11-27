@@ -750,8 +750,10 @@ xf_fe_uncenter <- function(est, center) {
 ## design `x`, the columns of its rows `cols` (the response, the weights `w`
 ## and the others, which all follow the rows kept; elements that are not
 ## columns of the rows, such as flags, are returned as they are), rows
-## `rows` and FE and cluster keys `keys`. `on`: the name in `cols` of the
-## response the FE are fitted to. `fixef.rm`: as parsed by xf_fe_rm_arg().
+## `rows` and FE and cluster keys `keys`. `finite`: the column whose rows
+## must be finite, when it is not the response `y` (a linear model with an
+## offset: the response less the offset). `fixef.rm`: as parsed by
+## xf_fe_rm_arg().
 ## `bounds` (GLMs): whether levels with an all-0 or all-1 response have an
 ## infinite FE (xf_fe_bounds()).
 ##
@@ -762,7 +764,7 @@ xf_fe_uncenter <- function(est, center) {
 ## singletons and as perfectly fit), `rows` (in memory, the rows of the
 ## model frame kept) and `frame` (in memory, the model frame of those rows;
 ## NULL remotely). `g$G` is the number of levels of grouping `g`.
-xf_fe_rows <- function(problem, fixef.rm, bounds = list(), on = "y") {
+xf_fe_rows <- function(problem, fixef.rm, bounds = list(), finite = NULL) {
     singletons <- fixef.rm %in% c("singleton", "perfect_fit")
     zero <- isTRUE(bounds$zero) && fixef.rm %in% c("infinite_coef", "perfect_fit")
     one <- isTRUE(bounds$one) && fixef.rm %in% c("infinite_coef", "perfect_fit")
@@ -772,7 +774,7 @@ xf_fe_rows <- function(problem, fixef.rm, bounds = list(), on = "y") {
     cols <- problem$cols
     ## the columns of the rows
     rc <- Filter(Negate(is.null), cols[intersect(xf_row_columns, names(cols))])
-    z <- rc[[on]]
+    z <- rc$y
     w <- rc$w
     rows <- problem$rows
     keys <- problem$keys$fe
@@ -783,7 +785,7 @@ xf_fe_rows <- function(problem, fixef.rm, bounds = list(), on = "y") {
         if (nd == 0) return(0)
         s <- design_subset(x, keep, list(rc = rc, rows = rows, keys = keys, clkey = clkey))
         rc <<- s$cols$rc
-        z <<- rc[[on]]
+        z <<- rc$y
         rows <<- s$cols$rows
         keys <<- s$cols$keys
         clkey <<- s$cols$clkey
@@ -792,7 +794,7 @@ xf_fe_rows <- function(problem, fixef.rm, bounds = list(), on = "y") {
         nd
     }
     if (NROW(x) == 0) stop("0 (non-NA) cases", call. = FALSE)
-    keep <- is.finite(z)
+    keep <- is.finite(finite %||% z)
     if (!is.null(w)) keep <- keep & is.finite(w) & w != 0
     for (k in c(keys, list(clkey))) if (!is.null(k)) keep <- keep & xf_key_complete(k)
     ## one pass: the negative weights, an error (is.finite() is never NA: the
@@ -863,11 +865,10 @@ xf_fe_rows <- function(problem, fixef.rm, bounds = list(), on = "y") {
 }
 
 ## The names, in the `cols` of a problem, of the columns of its rows: the
-## response `y` (a linear model with FE: `z`, the response minus the
-## offset), the weights `w`, the offset `off` and, for a GLM, the trials `n`,
-## the two columns `a` and `b` of a two-column response and the response as
-## given `y0`.
-xf_row_columns <- c("y", "z", "w", "off", "n", "a", "b", "y0")
+## response `y`, the weights `w`, the offset `off` and, for a GLM, the
+## trials `n`, the two columns `a` and `b` of a two-column response and the
+## response as given `y0`.
+xf_row_columns <- c("y", "w", "off", "n", "a", "b", "y0")
 
 
 ## TRUE on the rows where no variable of a key (xtx::design_key()) is

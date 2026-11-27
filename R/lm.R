@@ -12,7 +12,7 @@
 ##                         sufficient statistics (compression);
 ##  * xf_wls():            a weighted least squares fit with lm()'s pivoting,
 ##                         on rows or on patterns;
-##  * xf_vcov():           the covariance matrix with NA for aliased columns;
+##  * xf_fit():            the fit object, for the methods (methods.R);
 ##  * xf_spec():           the design specification kept for predictions.
 
 #' Linear models without the model matrix
@@ -66,8 +66,9 @@
 #' "model.frame"` are not supported. The result is not an `lm` object: it
 #' has no `qr`, `effects`, `assign` or `residuals` components, so functions
 #' that expect those (such as `plot.lm()` or `anova.lm()`) do not apply.
-#' In `predict()`, aliased coefficients count as zero and non-estimable
-#' predictions on new data are flagged, as in `predict.lm()`. Prediction
+#' In `predict()`, aliased coefficients count as zero, and predictions on
+#' new data that are not estimable from a rank-deficient fit are `NA`, with
+#' a warning (`rankdeficient = "NAwarn"` of `predict.lm()`). Prediction
 #' intervals use the variance `sigma^2 / w` at the training rows of a
 #' weighted fit and `sigma^2` for new observations, with the warnings of
 #' `predict.lm()`; its `weights`, `pred.var` and `scale` arguments are not
@@ -94,16 +95,15 @@
 #'   one value per row.
 #' @param compress `"auto"`, `TRUE` or `FALSE`: fit on the sufficient
 #'   statistics of rows that share a design pattern (see Details).
-#' @param tol In `lm_xtx()`, the tolerance for
-#'   detecting aliased columns, as in [stats::lm.fit()]. In `predict()`, the
-#'   tolerance of the check for non-estimable predictions from a
-#'   rank-deficient fit, as in [stats::predict.lm()].
+#' @param tol The tolerance for detecting aliased columns, as in
+#'   [stats::lm.fit()].
 #' @param model Keep the model frame and its design matrix, for
 #'   [residuals()], [fitted()] and [model.frame()].
 #' @param ... For remote data (a DuckDB connection or Parquet paths as
 #'   `data`, or as `newdata` in `predict()`): `table`, `sql`, `engine` and
 #'   `chunk_size`; see [xtx::design_remote]. Otherwise not used.
-#' @return An object of class `"xtx_lm"`: a list with, among others,
+#' @return An object of class `c("xtx_lm", "xtx_fit")` (with fixed effects,
+#'   `"xtx_lm_fe"` first): a list with, among others,
 #'   `coefficients`, `sigma`, `df.residual`, `nobs`, `rank`, `pivot`, `R`
 #'   (the `p` by `p` factor of [xtx::design_qr], columns in pivoted order),
 #'   `rss`, `compressed` (whether the fit was compressed) and `patterns`
@@ -145,24 +145,44 @@ lm_xtx <- function(formula, data, subset, weights, na.action, offset,
     data <- if (missing(data)) NULL else data
     ## fixed effects (fe.R)
     if (fe)
-        return(xf_fe_lm(cl, parent.frame(), formula, data, contrasts, compress, tol, missing(tol), model, vcov,
-                        fixef.rm, xf_dots(...)))
+        return(xf_fe_lm(cl, parent.frame(), formula, data, contrasts, tol, missing(tol), model, vcov, fixef.rm,
+                        xf_dots(...)))
     ## the design and the columns of a data frame, remote data or a design
     ## matrix (problem.R)
     P <- xf_problem(cl, parent.frame(), formula, data, contrasts, xf_dots(...), frame = environment())
     cols <- P$cols
-    fit <- xf_lm(P$x, cols$y, cols$w, cols$off, compress, tol, intercept = P$intercept)
-    fit$call <- cl
-    fit$terms <- P$terms
-    fit$contrasts <- P$contrasts
-    fit$xlevels <- P$xlevels
-    fit$na.action <- xf_na_result(P)
-    fit$offset_call <- P$offset_call
-    fit$env <- P$env
-    fit$method <- if (inherits(P$x, "xtx_remote")) { if (fit$compressed) "patterns" else "SQL moments" }
-    ## (the data of a remote fit or a fit on a design: always kept)
-    if (model || is.null(P$frame)) fit$data <- list(design = P$x, y = cols$y, weights = cols$w, offset = cols$off)
-    if (model) fit$model <- P$frame
+    xf_fit(xf_lm(P$x, cols$y, cols$w, cols$off, compress, tol, intercept = P$intercept), P, cl, model, "xtx_lm",
+           "SQL moments")
+}
+
+## The fit object of lm_xtx() and glm_xtx(), with or without fixed effects:
+## the fields of its estimator (`est`) and what every fit keeps from its
+## input stage P (xf_problem()), for its methods (methods.R): the call, the
+## terms, contrasts and factor levels, the environment of the formula and
+## the `offset` argument (for the offsets of new data), the design
+## specification (for the design of new data), the na.action, how a remote
+## fit was computed (`method`: "patterns", or `sql`) and, with `model`, the
+## model frame.
+##
+## `data`, the rows of the fit: its design and, as columns, the response,
+## weights, offset and FE codes. A fit in memory keeps them with `model`;
+## the data of a remote fit stay in the database, and a design given as
+## such has no model frame: those are always kept. `rows`: with fixed
+## effects, the rows of the fit (xf_fe_rows()), not all those of P.
+xf_fit <- function(est, P, call, model, class, sql, rows = NULL) {
+    x <- rows$x %||% P$x
+    cols <- rows$cols %||% P$cols
+    frame <- if (is.null(rows)) P$frame else rows$frame
+    kept <- list(call = call, terms = P$terms, contrasts = P$contrasts, xlevels = P$xlevels, env = P$env,
+                 offset_call = P$offset_call, spec = xf_spec(P$x), na.action = xf_na_result(P, rows$rows, x),
+                 method = if (inherits(x, "xtx_remote")) { if (isTRUE(est$compressed)) "patterns" else sql },
+                 model = if (model) frame)
+    fit <- c(est, Filter(Negate(is.null), kept))
+    if (model || is.null(frame)) {
+        fit$data <- list(design = x, y = cols$y, weights = cols$w, offset = cols$off)
+        fit$data$codes <- cols$codes
+    }
+    class(fit) <- c(class, "xtx_fit")
     fit
 }
 
@@ -245,24 +265,7 @@ xf_lm <- function(x, y, weights = NULL, offset = NULL, compress = "auto",
     out$compressed <- !is.null(g)
     out$patterns <- nrow(xs)
     out$rows <- n
-    out$spec <- xf_spec(x)
-    class(out) <- "xtx_lm"
     out
-}
-
-## sigma^2 (R11' R11)^-1 in the original column order, NA for aliased
-## columns.
-xf_vcov <- function(object, scale) {
-    p <- length(object$coefficients)
-    if (p == 0L) return(matrix(numeric(0), 0L, 0L))
-    nm <- names(object$coefficients)
-    V <- matrix(NA_real_, p, p, dimnames = list(nm, nm))
-    k <- object$rank
-    if (k > 0L) {
-        keep <- object$pivot[seq_len(k)]
-        V[keep, keep] <- scale * chol2inv(unname(object$R[seq_len(k), seq_len(k), drop = FALSE]))
-    }
-    V
 }
 
 ## The design specification for predictions on new data (NULL when the
@@ -270,397 +273,3 @@ xf_vcov <- function(object, scale) {
 xf_spec <- function(x) {
     tryCatch(design_matrix(x, newdata = NULL), error = function(e) NULL)
 }
-
-## Coefficients with aliased columns set to zero.
-xf_beta <- function(object) {
-    b <- object$coefficients
-    b[is.na(b)] <- 0
-    unname(b)
-}
-
-## The kept data, or an error.
-xf_data <- function(object, what) {
-    if (is.null(object$data))
-        stop(sprintf("%s needs the fit's data: refit with `model = TRUE`, or use `predict(fit, newdata)`.",
-                     what), call. = FALSE)
-    object$data
-}
-
-## X b for a design, without the offset.
-xf_linpred <- function(object, D) {
-    if (ncol(D) == 0L) return(col_const(D, 0))
-    drop(D %*% xf_beta(object))
-}
-
-#' @export
-print.xtx_lm <- function(x, digits = max(3L, getOption("digits") - 3L), ...) {
-    if (!is.null(x$call)) cat("\nCall:\n", paste(deparse(x$call), sep = "\n", collapse = "\n"), "\n", sep = "")
-    xf_print_rows(x)
-    xf_print_coef(x, digits)
-    cat("\n")
-    invisible(x)
-}
-
-## The coefficient table of summary(), with rows of NA for aliased
-## coefficients, as print.summary.lm() prints it.
-xf_print_coefmat <- function(x, digits, signif.stars, ...) {
-    if (length(x$aliased) == 0L) {
-        cat("\nNo Coefficients\n")
-        return(invisible())
-    }
-    nsing <- sum(x$aliased)
-    coefs <- x$coefficients
-    if (nsing > 0L) {
-        cat("\nCoefficients: (", nsing, " not defined because of singularities)\n", sep = "")
-        cn <- names(x$aliased)
-        coefs <- matrix(NA_real_, length(x$aliased), 4L, dimnames = list(cn, colnames(x$coefficients)))
-        coefs[!x$aliased, ] <- x$coefficients[cn[!x$aliased], ]
-    } else {
-        cat("\nCoefficients:\n")
-    }
-    stats::printCoefmat(coefs, digits = digits, signif.stars = signif.stars, na.print = "NA", ...)
-}
-
-## How the fit was computed: on patterns, or (remotely) from sums over the
-## rows (`method`).
-xf_print_rows <- function(x, prefix = "\n") {
-    if (isTRUE(x$compressed)) {
-        cat(sprintf("%sFitted on %s design patterns of %s rows.\n", prefix, xf_fmt_count(x$patterns), xf_fmt_count(x$rows)))
-    } else if (!is.null(x$method)) {
-        cat(sprintf("%sFitted from %s of %s rows.\n", prefix, x$method, xf_fmt_count(x$rows)))
-    }
-}
-
-xf_print_coef <- function(x, digits, none = "\nNo coefficients\n") {
-    if (length(x$coefficients)) {
-        cat("\nCoefficients:\n")
-        print.default(format(x$coefficients, digits = digits), print.gap = 2L, quote = FALSE)
-    } else {
-        cat(none)
-    }
-}
-
-#' @export
-coef.xtx_lm <- function(object, ...) object$coefficients
-
-#' @export
-vcov.xtx_lm <- function(object, ...) xf_vcov(object, object$sigma^2)
-
-#' @export
-sigma.xtx_lm <- function(object, ...) object$sigma
-
-#' @export
-nobs.xtx_lm <- function(object, ...) object$nobs
-
-#' @export
-deviance.xtx_lm <- function(object, ...) object$rss
-
-#' @export
-df.residual.xtx_lm <- function(object, ...) object$df.residual
-
-#' @export
-logLik.xtx_lm <- function(object, ...) {
-    N <- object$nobs
-    val <- 0.5 * (object$sumlogw - N * (log(2 * pi) + 1 - log(N) + log(object$rss)))
-    structure(val, nall = N, nobs = N, df = object$rank + 1L, class = "logLik")
-}
-
-#' @export
-formula.xtx_lm <- function(x, ...) {
-    if (is.null(x$terms)) return(NULL)
-    stats::formula(x$terms)
-}
-
-#' @export
-terms.xtx_lm <- function(x, ...) {
-    if (is.null(x$terms)) stop("The fit has no terms: it was not fitted from a formula.", call. = FALSE)
-    x$terms
-}
-
-#' @export
-model.frame.xtx_lm <- function(formula, ...) {
-    if (is.null(formula$model))
-        stop("The fit has no model frame: refit `lm_xtx()` with `model = TRUE`.", call. = FALSE)
-    formula$model
-}
-
-#' @export
-residuals.xtx_lm <- function(object, ...) {
-    ## (y - offset) - X b on the rows of the fit: a vector in memory, the
-    ## remote design with .fitted and .resid columns remotely
-    rw <- xf_predict_rows(object, NULL, NULL, list(), "residuals()")
-    xb <- xf_linpred(object, rw$D)
-    fit <- if (is.null(rw$off)) xb else xb + rw$off
-    design_output(rw$D, list(.fitted = fit, .resid = rw$z - xb), design = TRUE,
-               memory = function(d) xf_na_pad(rw$na_act, d$.resid, rw$D, stats::naresid))
-}
-
-#' @export
-fitted.xtx_lm <- function(object, ...) {
-    ## (one implementation with predict(): a vector in memory; a table with
-    ## .fitted and .resid remotely)
-    xf_predict(object, resid = TRUE, what = "fitted()")
-}
-
-#' @param object A `"xtx_lm"` object.
-#' @param newdata A data frame of new observations. Omitted, predictions
-#'   are the fitted values (which need `model = TRUE`).
-#' @param se.fit Return standard errors of the predictions?
-#' @param interval Type of interval: `"none"`, `"confidence"` or
-#'   `"prediction"`.
-#' @param level Confidence level of the intervals.
-#' @param rankdeficient For a rank-deficient fit, how predictions on
-#'   `newdata` that are not estimable are flagged, as in
-#'   [stats::predict.lm()].
-#' @rdname lm_xtx
-#' @export
-predict.xtx_lm <- function(object, newdata, se.fit = FALSE,
-                              interval = c("none", "confidence", "prediction"),
-                              level = 0.95, na.action = stats::na.pass,
-                              rankdeficient = c("warnif", "simple", "non-estim", "NA", "NAwarn"),
-                              tol = 1e-06, ...) {
-    interval <- match.arg(interval)
-    rankdeficient <- match.arg(rankdeficient)
-    checkmate::assert_flag(se.fit)
-    checkmate::assert_number(level, lower = 0, upper = 1)
-    no_data <- missing(newdata) || is.null(newdata)
-    xf_predict(object, if (no_data) NULL else newdata, na.action, list(...), se.fit = se.fit,
-                  interval = interval, level = level, rankdeficient = rankdeficient, tol = tol)
-}
-
-## The rows to predict on: the design D (in memory or remote), its offset
-## (a column, or NULL), the weights of the training rows (for prediction
-## intervals), the response minus offsets of the training rows (for
-## residuals) and their na.action. One description for both backends.
-xf_predict_rows <- function(object, newdata, na.action, dots, what) {
-    if (is.null(newdata)) {
-        dat <- xf_data(object, what)
-        z <- if (is.null(dat$offset)) dat$y else dat$y - dat$offset
-        return(list(D = dat$design, off = dat$offset, w = dat$weights, z = z, training = TRUE,
-                    na_act = object$na.action))
-    }
-    nd <- xf_newdata(object, newdata, na.action, dots)
-    list(D = nd$D, off = nd$off, w = NULL, z = NULL, training = FALSE, na_act = NULL)
-}
-
-## The design of new data for the predictions of a fit (lm_xtx(), with
-## or without fixed effects, and glm_xtx()), with its offset (offset()
-## terms and the `offset` argument of the fit, evaluated on the new rows,
-## as predict.lm() evaluates them): list(D, off). The data are a data frame
-## (in memory) or remote data (a DuckDB connection or Parquet paths, with
-## the `table`, `sql`, `engine` and `chunk_size` of `dots`).
-xf_newdata <- function(object, newdata, na.action = stats::na.pass, dots = list()) {
-    if (is.null(object$spec)) stop("This design cannot be applied to new data.", call. = FALSE)
-    if (xf_is_remote_data(newdata))
-        return(xf_remote_new_offset(object, do.call(design_matrix, c(list(object$spec, newdata, na.action = na.action), dots))))
-    if (length(dots)) stop("Unknown arguments: ", paste(names(dots), collapse = ", "), call. = FALSE)
-    D <- design_matrix(object$spec, newdata, na.action = na.action)
-    list(D = D, off = xf_new_offset(object, newdata, D))
-}
-
-## Predictions, standard errors, intervals and non-estimable cases of a
-## linear fit, computed once on columns (both backends); the result is
-## a vector, matrix or list in memory (as predict.lm()), a table remotely.
-xf_predict <- function(object, newdata = NULL, na.action = stats::na.pass, dots = list(),
-                          se.fit = FALSE, interval = "none", level = 0.95,
-                          rankdeficient = "warnif", tol = 1e-06, resid = FALSE, what = "predict() without `newdata`") {
-    rw <- xf_predict_rows(object, newdata, na.action, dots, what)
-    D <- rw$D
-    no_data <- is.null(newdata)
-    ## (remotely the products below are lazy: each is computed by the
-    ## queries that read it, with the columns it is used with)
-    fit <- xf_linpred(object, D)
-    xb <- fit
-    if (!is.null(rw$off)) fit <- fit + rw$off
-    nonest <- NULL
-    ## as predict.lm(), only predictions on new data are checked
-    if (!no_data && object$rank < length(object$coefficients)) {
-        msg <- gettext("prediction from rank-deficient fit")
-        if (rankdeficient == "simple") {
-            warning(gettextf("%s; consider predict(., rankdeficient=\"NA\")", msg), call. = FALSE)
-        } else {
-            checkmate::assert_number(tol, lower = 0)
-            nonest <- xf_nonestimable(object, D, tol)
-            k <- sum(nonest, na.rm = TRUE)
-            if (startsWith(rankdeficient, "NA")) {
-                fit <- col_ifelse(nonest, NA_real_, fit)
-                if (rankdeficient == "NAwarn" && k > 0)
-                    warning(gettextf("%s: NAs produced for non-estimable cases", msg), call. = FALSE)
-                nonest <- NULL
-            } else {
-                if (rankdeficient == "warnif" && k > 0)
-                    warning(gettextf("%s; attr(*, \"non-estim\") has doubtful cases", msg), call. = FALSE)
-                if (rankdeficient != "non-estim" && k == 0) nonest <- NULL
-            }
-        }
-    }
-    se <- lwr <- upr <- NULL
-    if (se.fit || interval != "none") {
-        ## the unscaled covariance with aliased rows and columns zeroed, then
-        ## the residual variance (NaN for a saturated fit, as in predict.lm())
-        res_var <- object$sigma^2
-        V <- xf_vcov(object, 1)
-        V[is.na(V)] <- 0
-        ip <- if (ncol(D) == 0L) col_const(fit, 0) else quadratic_diagonal(D, V)
-        se <- sqrt(ip * res_var)
-        if (interval != "none") {
-            pred_var <- res_var
-            if (interval == "prediction") {
-                ## the warnings and weights of predict.lm()
-                if (no_data) {
-                    warning("predictions on current data refer to _future_ responses\n", call. = FALSE)
-                    if (!is.null(rw$w)) {
-                        pred_var <- res_var / rw$w
-                        warning("assuming prediction variance inversely proportional to weights used for fitting\n",
-                                call. = FALSE)
-                    }
-                } else if (object$weighted) {
-                    warning("Assuming constant prediction variance even though model fit is weighted\n",
-                            call. = FALSE)
-                }
-            }
-            tq <- stats::qt((1 - level) / 2, object$df.residual)
-            hw <- tq * if (interval == "confidence") se else sqrt(se^2 + pred_var)
-            lwr <- fit + hw
-            upr <- fit - hw
-        }
-    }
-    cols <- list(.fitted = fit)
-    if (resid) cols$.resid <- rw$z - xb
-    if (se.fit) cols$.se.fit <- se
-    if (!is.null(lwr)) cols$.lwr <- lwr
-    if (!is.null(upr)) cols$.upr <- upr
-    if (!is.null(nonest)) cols$.nonestim <- nonest
-    na_act <- rw$na_act
-    ## remotely a table; in memory, the values of predict.lm()
-    design_output(D, cols, na = na_act,
-               attrs = if (se.fit) list(df = object$df.residual, residual.scale = object$sigma),
-               memory = function(d) {
-        rn <- dimnames(D)[[1L]]
-        fit <- d$.fitted
-        names(fit) <- rn
-        if (!is.null(nonest)) {
-            ne <- which(d$.nonestim)
-            names(ne) <- rn[ne]
-            attr(fit, "non-estim") <- ne
-        }
-        if (!se.fit && interval == "none") return(stats::napredict(na_act, fit))
-        res <- if (interval != "none") cbind(fit = fit, lwr = d$.lwr, upr = d$.upr) else fit
-        res <- stats::napredict(na_act, res)
-        if (!se.fit) return(res)
-        se <- d$.se.fit
-        names(se) <- rn
-        list(fit = res, se.fit = stats::napredict(na_act, se), df = object$df.residual,
-             residual.scale = object$sigma)
-    })
-}
-
-## Rows of D whose predictions are not estimable from a rank-deficient fit:
-## rows with a component, relative to their norm, in the null space of the
-## design (as predict.lm() determines them).
-xf_nonestimable <- function(object, D, tol) {
-    p <- length(object$coefficients)
-    k <- object$rank
-    tR <- t(object$R)
-    tR[cbind(seq_len(p), seq_len(p))[seq_len(p) > k, , drop = FALSE]] <- 1
-    nb <- qr.Q(base::qr(tR))[, (k + 1L):p, drop = FALSE]
-    B <- matrix(0, p, p - k)
-    B[object$pivot, ] <- nb
-    ## (a logical vector in memory, a logical column remotely)
-    Xb <- D %*% B
-    Xb_norm <- sqrt(rowSums(Xb * Xb))
-    ## (remotely both products bind together, at the first use of the result)
-    X_norm <- sqrt(quadratic_diagonal(D, diag(1, p)))
-    tol * X_norm <= Xb_norm
-}
-
-## The offset of new data: offset() terms of the formula and the `offset`
-## argument of the call, evaluated on `newdata` as predict.lm() evaluates
-## them, for the rows of `D`, the design of `newdata` (which can omit rows
-## with missing values).
-xf_new_offset <- function(object, newdata, D) {
-    tt <- object$terms
-    if (is.null(tt)) return(NULL)
-    off <- NULL
-    env <- environment(tt)
-    vars <- attr(tt, "variables")
-    for (i in attr(tt, "offset")) {
-        o <- eval(vars[[i + 1L]], newdata, env)
-        off <- if (is.null(off)) o else off + o
-    }
-    if (!is.null(object$offset_call)) {
-        o <- eval(object$offset_call, newdata, object$env %||% env)
-        off <- if (is.null(off)) o else off + o
-    }
-    if (is.null(off)) return(NULL)
-    off <- as.vector(off)
-    n <- nrow(D)
-    if (length(off) != n) {
-        ## rows omitted by na.action: keep the offsets of the rows of D,
-        ## which carry the row names of newdata
-        rn <- if (is.data.frame(newdata)) row.names(newdata) else as.character(seq_along(off))
-        if (length(rn) != length(off))
-            stop(gettextf("number of offsets is %d, should equal %d (number of observations)",
-                          length(off), n), call. = FALSE)
-        off <- off[match(dimnames(D)[[1L]], rn)]
-    }
-    off
-}
-
-#' @export
-summary.xtx_lm <- function(object, ...) {
-    p <- object$rank
-    rdf <- object$df.residual
-    rss <- object$rss
-    resvar <- rss / rdf
-    est <- object$coefficients
-    aliased <- is.na(est)
-    V <- xf_vcov(object, resvar)
-    keep <- !aliased
-    se <- sqrt(diag(V)[keep])
-    tval <- est[keep] / se
-    coefs <- cbind(Estimate = est[keep], "Std. Error" = se, "t value" = tval,
-                   "Pr(>|t|)" = 2 * stats::pt(abs(tval), rdf, lower.tail = FALSE))
-    ans <- list(call = object$call, terms = object$terms, coefficients = coefs,
-                aliased = aliased, sigma = sqrt(resvar), df = c(p, rdf, length(est)),
-                compressed = object$compressed, patterns = object$patterns,
-                rows = object$rows, method = object$method)
-    df.int <- if (object$intercept) 1L else 0L
-    if (p != df.int) {
-        mss <- object$mss
-        n <- object$nobs
-        ans$r.squared <- mss / (mss + rss)
-        ans$adj.r.squared <- 1 - (1 - ans$r.squared) * ((n - df.int) / rdf)
-        ans$fstatistic <- c(value = (mss / (p - df.int)) / resvar,
-                            numdf = p - df.int, dendf = rdf)
-    } else {
-        ans$r.squared <- ans$adj.r.squared <- 0
-    }
-    ans$cov.unscaled <- xf_vcov(object, 1)
-    class(ans) <- "summary.xtx_lm"
-    ans
-}
-
-#' @export
-print.summary.xtx_lm <- function(x, digits = max(3L, getOption("digits") - 3L),
-                                    signif.stars = getOption("show.signif.stars"), ...) {
-    if (!is.null(x$call)) cat("\nCall:\n", paste(deparse(x$call), sep = "\n", collapse = "\n"), "\n", sep = "")
-    xf_print_rows(x)
-    xf_print_coefmat(x, digits, signif.stars, ...)
-    cat("\nResidual standard error:", format(signif(x$sigma, digits)),
-        "on", x$df[2L], "degrees of freedom\n")
-    if (!is.null(x$fstatistic)) {
-        cat("Multiple R-squared: ", formatC(x$r.squared, digits = digits))
-        cat(",\tAdjusted R-squared: ", formatC(x$adj.r.squared, digits = digits),
-            "\nF-statistic:", formatC(x$fstatistic[1L], digits = digits), "on",
-            x$fstatistic[2L], "and", x$fstatistic[3L], "DF,  p-value:",
-            format.pval(stats::pf(x$fstatistic[1L], x$fstatistic[2L], x$fstatistic[3L],
-                                  lower.tail = FALSE), digits = digits))
-        cat("\n")
-    }
-    cat("\n")
-    invisible(x)
-}
-
-## 1234567 as "1,234,567" (counts in printed output)
-xf_fmt_count <- function(n) format(n, big.mark = ",", scientific = FALSE, trim = TRUE)

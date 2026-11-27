@@ -45,12 +45,12 @@ Results that have one value per row are tables in the database (names of
 temporary views, of class \code{xtx_remote_table}, with all the columns of the
 remote data): \code{fitted(fit)} (columns \code{.fitted} and \code{.resid}; with
 \code{na.exclude}, the rows with missing values too, with \code{NULL}), and
-\code{predict(fit)} or \code{predict(fit, newdata = con, table = ...)} (column
-\code{.fitted}; with \code{se.fit = TRUE}, \code{.se.fit}, and the attributes \code{df} and
-\code{residual.scale}; with intervals, \code{.lwr} and \code{.upr}; for a rank-deficient
-fit, \code{.nonestim}, the non-estimable cases flagged by \code{rankdeficient} as in
-\code{\link[stats:predict.lm]{stats::predict.lm()}}, with its warnings), computed by the same code as
-in memory, in SQL.
+\code{predict(fit)} or
+\code{predict(fit, newdata = con, table = ...)} (column \code{.fitted}; with
+\code{se.fit = TRUE}, \code{.se.fit}, and the attributes \code{df} and \code{residual.scale};
+with intervals, \code{.lwr} and \code{.upr}; from a rank-deficient fit, \code{NULL}
+where a prediction on new data is not estimable, with a warning),
+computed by the same code as in memory, in SQL.
 \code{residuals(fit)} returns the remote design of the fit with two more
 columns, \code{.fitted} and \code{.resid}, which can scale its rows: for
 heteroskedasticity-consistent and clustered standard errors,
@@ -72,8 +72,8 @@ remote design of the fit).
 \item Results with one value per row are tables in the database, not
 vectors: \code{fitted()} (\code{.fitted}, \code{.resid}), \code{predict()} (\code{.fitted};
 \code{se.fit} as a column \code{.se.fit} with attributes \code{df} and
-\code{residual.scale}, instead of a list; \code{.nonestim} instead of the
-attribute \code{"non-estim"}), and \code{residuals()}, a remote design.
+\code{residual.scale}, instead of a list), and \code{residuals()}, a remote
+design.
 \item These tables have no row order: rows are matched to the data through
 its columns, which every table keeps.
 \item \code{compress = "auto"} decides from other evidence than in memory (see

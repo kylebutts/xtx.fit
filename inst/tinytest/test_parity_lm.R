@@ -162,23 +162,23 @@ ids <- as.integer(rownames(pl))
 pr <- as.data.frame(pr)
 expect_true(same(pr$.lwr[match(d$id[ids], pr$id)], pl[, "lwr"]))
 
-## rank-deficient fits: non-estimable predictions flagged as in predict.lm()
+## rank-deficient fits: predictions on new data that are not estimable are
+## NA, with one warning, as predict.lm(rankdeficient = "NAwarn")
 la <- lm(y ~ x + f + f2, d)
 ra <- lm_xtx(y ~ x + f + f2, con, table = "d")
 nd <- data.frame(id = 1:3, x = 0, f = c("a", "a", "c"), f2 = c("a", "b", "c"), y = 0)
 DBI::dbWriteTable(con, "nd", nd)
-for (rd in c("warnif", "NA", "non-estim", "NAwarn")) {
-    wa <- character()
-    a <- withCallingHandlers(predict(la, newdata = nd, rankdeficient = rd),
-                             warning = function(w) { wa <<- c(wa, conditionMessage(w)); invokeRestart("muffleWarning") })
-    wb <- character()
-    b <- withCallingHandlers(as.data.frame(predict(ra, newdata = con, table = "nd", rankdeficient = rd)),
-                             warning = function(w) { wb <<- c(wb, conditionMessage(w)); invokeRestart("muffleWarning") })
-    b <- b[order(b$id), ]
-    expect_true(same(b$.fitted, unclass(a)[1:3]), info = rd)
-    expect_identical(wb, wa, info = paste(rd, "warnings"))
-    if (rd %in% c("warnif", "non-estim")) expect_identical(which(b$.nonestim), as.integer(attr(a, "non-estim")), info = rd)
-}
+wa <- character()
+a <- withCallingHandlers(predict(la, newdata = nd, rankdeficient = "NAwarn"),
+                         warning = function(w) { wa <<- c(wa, conditionMessage(w)); invokeRestart("muffleWarning") })
+wb <- character()
+b <- withCallingHandlers(as.data.frame(predict(ra, newdata = con, table = "nd")),
+                         warning = function(w) { wb <<- c(wb, conditionMessage(w)); invokeRestart("muffleWarning") })
+b <- b[order(b$id), ]
+expect_true(anyNA(a))
+expect_identical(is.na(b$.fitted), unname(is.na(a)))
+expect_true(same(b$.fitted[!is.na(a)], unname(a)[!is.na(a)]))
+expect_identical(wb, wa)
 
 ## na.fail and na.pass, as in memory
 expect_error(lm_xtx(y ~ x + f, con, table = "d", na.action = na.fail), "missing values in object")

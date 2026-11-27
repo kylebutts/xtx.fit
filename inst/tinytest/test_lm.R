@@ -125,25 +125,22 @@ nd <- d[1:6, ]
 nd$x[2] <- NA
 expect_equal(predict(lm_xtx(y ~ x * f, d), nd), predict(lm(y ~ x * f, d), nd))
 
-# predictions from a rank-deficient fit: non-estimable rows are flagged as
-# by predict.lm()
+# predictions on new data from a rank-deficient fit: NA where they are not
+# estimable, with one warning, as predict.lm(rankdeficient = "NAwarn");
+# nothing when every row is estimable
 nd <- d[1:8, ]
 nd$f2 <- factor(c("a", "b", "c", "d", "b", "a", "d", "c"), levels = levels(d$f))
 a <- lm(y ~ x + f + f2, d)
 b <- lm_xtx(y ~ x + f + f2, d)
-wa <- capture(function() predict(a, nd))
+wa <- capture(function() predict(a, nd, rankdeficient = "NAwarn"))
 wb <- capture(function() predict(b, nd))
 expect_equal(wb$value, wa$value)
 expect_equal(wb$warnings, wa$warnings)
-expect_true(length(attr(wb$value, "non-estim")) > 0)
-for (rd in c("simple", "non-estim", "NA", "NAwarn")) {
-    wa <- capture(function() predict(a, nd, rankdeficient = rd))
-    wb <- capture(function() predict(b, nd, rankdeficient = rd))
-    expect_equal(wb$value, wa$value)
-    expect_equal(wb$warnings, wa$warnings)
-}
-expect_equal(predict(b, d[1:8, ], rankdeficient = "non-estim"),
-             predict(a, d[1:8, ], rankdeficient = "non-estim"))
+expect_true(anyNA(wb$value))
+wb <- capture(function() predict(b, d[1:8, ]))
+expect_equal(wb$value, predict(a, d[1:8, ], rankdeficient = "NA"))
+expect_identical(wb$warnings, character())
+expect_error(predict(b, nd, rankdeficient = "NA"), "Unknown arguments: rankdeficient", fixed = TRUE)
 
 # model = FALSE keeps no data
 b <- lm_xtx(y ~ x * f, d, model = FALSE)
@@ -361,7 +358,7 @@ expect_equal(sum(residuals(b)^2), deviance(b))
 
 # predictions at the training rows are not checked for estimability, as in
 # predict.lm(): a zero-weight row outside the estimable space keeps its
-# fitted value with rankdeficient = "NA"
+# fitted value
 dz <- data.frame(y = rnorm(12), f = factor(rep(c("a", "b", "c"), each = 4)))
 dz$g <- factor(ifelse(dz$f == "a", "u", "v"))
 dz$g[12] <- "u"
@@ -369,8 +366,8 @@ w <- c(rep(1, 11), 0)
 a <- lm(y ~ f + g, dz, weights = w)
 b <- lm_xtx(y ~ f + g, dz, weights = w)
 expect_true(anyNA(coef(b)))
-expect_equal(predict(b, rankdeficient = "NA"), fitted(b))
-expect_equal(predict(b, rankdeficient = "NA"), predict(a, rankdeficient = "NA"))
+expect_equal(predict(b), fitted(b))
+expect_equal(predict(b), predict(a))
 
 # compressed sums that overflow fall back to the fit on the rows
 dov <- data.frame(x = rep(2^-300, 4), y = rep(2^450, 4))

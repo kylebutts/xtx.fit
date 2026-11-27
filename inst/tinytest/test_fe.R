@@ -210,7 +210,7 @@ a <- lm_xtx(y ~ x1 + x2 | a + b, dm, weights = w, na.action = na.exclude)
 expect_equal(length(resid(a)), nrow(dm))
 expect_true(all(is.na(resid(a)[c(3, 5, 6, 9, 17)])))
 expect_equal(sum(!is.na(resid(a))), nobs(a))
-expect_equal(unname(resid(a) + fitted(a)), ifelse(is.na(resid(a)), NA, dm$y))
+expect_equal(unname(resid(a) + fitted(a)), unname(ifelse(is.na(resid(a)), NA, dm$y)))
 
 # Precision: regressors with a large mean relative to their spread ---------
 # One-pass aggregates cancel like a one-pass variance; centering (exact

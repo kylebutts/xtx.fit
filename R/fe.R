@@ -1,7 +1,7 @@
 ## Linear models with absorbed fixed effects: lm_xtx(y ~ x | fe1 + fe2).
 ##
-## The fit side: formula and arguments, the fields of the fit, methods and
-## predictions. The estimator (Frisch-Waugh-Lovell on aggregates, the
+## The fit side: formula and arguments, and the fields of the fit (its
+## methods: methods.R). The estimator (Frisch-Waugh-Lovell on aggregates, the
 ## reduced FE system and its solvers, the absorption operator, the removal
 ## of singletons) is in absorb.R: xf_fe_rows(), xf_fe_core(),
 ## xf_fe_uncenter(), xf_fe_fitted(), xf_fe_control().
@@ -171,7 +171,7 @@ NULL
 
 ## Entry point from lm_xtx(): `call` is its matched call, `env` its
 ## parent frame.
-xf_fe_lm <- function(call, env, formula, data, contrasts, compress, tol, tol_missing, model, vcov, fixef.rm, dots) {
+xf_fe_lm <- function(call, env, formula, data, contrasts, tol, tol_missing, model, vcov, fixef.rm, dots) {
     ## (arguments checked by lm_xtx(): checks.R)
     ## aliasing: fixest's criterion (residual variance below tol times the
     ## variance before the FE), with fixest's default collin.tol = 1e-10
@@ -181,240 +181,50 @@ xf_fe_lm <- function(call, env, formula, data, contrasts, compress, tol, tol_mis
     fixef.rm <- xf_fe_rm_arg(fixef.rm)
     ## the design of the rows with complete model variables, with the
     ## response and weights as columns (problem.R)
-    base <- xf_problem(call, env, pf$main, data, contrasts, dots, fe = pf$fe, cluster = clv)
-    ## the response the FE are fitted to: z, the response less the offset
-    cols <- base$cols
-    base$cols <- list(z = if (is.null(cols$off)) cols$y else cols$y - cols$off, w = cols$w, off = cols$off)
-    prob <- xf_fe_rows(base, fixef.rm, on = "z")
-    est <- xf_fe_estimate(prob$x, prob$cols, tol, !is.null(clv))
-    fit <- xf_fe_finish(est, colnames(prob$x), pf, prob$levels, clv, prob$nsingle, base$nall)
-    w <- prob$cols$w
-    fit$weighted <- !is.null(w)
-    fit$sumlogw <- if (is.null(w)) 0 else sum(log(w))
-    fit$x <- prob$x
-    fit$cols <- prob$cols
-    fit$offset_call <- call$offset
-    fit$env <- base$env
-    fit$terms <- base$terms
-    fit$contrasts <- base$contrasts
-    fit$xlevels <- base$xlevels
-    fit$spec <- xf_spec(base$x)
-    ## (remotely, na.exclude pads the results with every row not used:
-    ## na_action.R)
-    fit$na.action <- xf_na_result(base, prob$rows, prob$x)
-    fit$method <- if (inherits(prob$x, "xtx_remote")) "SQL aggregates"
-    ## (the data of a remote fit stay in the database: always kept)
-    if (!is.null(fit$method)) {
-        ## nothing to drop
-    } else if (model) {
-        fit$model <- prob$frame
-    } else {
-        fit$x <- fit$cols <- NULL
-    }
-    fit$call <- call
-    fit
+    P <- xf_problem(call, env, pf$main, data, contrasts, dots, fe = pf$fe, cluster = clv)
+    ## the response the FE are fitted to: the response less the offset, on
+    ## the rows of the fit (computed once when no row is dropped)
+    z <- function(cols) if (is.null(cols$off)) cols$y else cols$y - cols$off
+    z0 <- z(P$cols)
+    rows <- xf_fe_rows(P, fixef.rm, finite = z0)
+    cols <- rows$cols
+    cols$z <- if (NROW(rows$x) == NROW(P$x)) z0 else z(cols)
+    est <- xf_fe_estimate(rows$x, cols, tol, !is.null(clv))
+    w <- cols$w
+    fit <- c(xf_fe_fields(est, pf, rows, clv, P$nall),
+             list(sigma = sqrt(est$rss / est$df.residual), rss = est$rss, df.residual = est$df.residual,
+                  nobs = est$nobs, tss = est$tss, tss_within = est$tss_within, weighted = !is.null(w),
+                  sumlogw = if (is.null(w)) 0 else sum(log(w))))
+    xf_fit(fit, P, call, model, c("xtx_lm_fe", "xtx_lm"), "SQL aggregates", rows)
 }
 
-## The fields of a fit with FE shared by lm_xtx() and glm_xtx(), from
-## a fit of xf_fe_core() (`est`), the column names of the design (cn), the
-## parsed formula (pf) and the FE levels (lv): the coefficients named by
-## the columns but the intercept, their unscaled covariance, the FE values
-## named by level, the FE sizes and degrees of freedom (`fields`); the
-## clustered covariance with dimnames (`vcov_cluster`, NULL without
-## clusters) and the fields that describe it (`inference`). Each caller
-## finishes its own inference fields: a clustered LM stores the clustered
-## covariance as fit$vcov, a GLM as fit$vcov_cluster. `named`: dimnames
-## for a covariance of the coefficients.
-xf_fe_fields <- function(est, cn, pf, lv, clv) {
-    nm <- cn[est$xcols]
+## The fields of a fit with FE shared by lm_xtx() and glm_xtx(), from a fit
+## of xf_fe_core() (`est`), the parsed formula (pf), the rows of the fit
+## (`rows`, of xf_fe_rows()), the cluster variable (clv, or NULL) and the
+## rows of the input stage (nall): the coefficients named by the columns of
+## the design but the intercept, their unscaled covariance, the FE values
+## named by level, the FE sizes and degrees of freedom, the rows removed,
+## and the clustered covariance with what describes it.
+xf_fe_fields <- function(est, pf, rows, clv, nall) {
+    nm <- colnames(rows$x)[est$xcols]
     named <- function(V) {
         dimnames(V) <- list(nm, nm)
         V
     }
-    b <- est$b
-    names(b) <- nm
     fe <- est$fe
-    names(fe) <- names(pf$fe)
-    names(lv) <- names(pf$fe)
+    lv <- rows$levels
+    names(fe) <- names(lv) <- names(pf$fe)
     for (k in seq_along(fe)) names(fe[[k]]) <- xf_fe_labels(lv[[k]])
-    G <- est$G
-    names(G) <- names(pf$fe)
-    fields <- list(coefficients = b, cov.unscaled = named(est$bread), rank = est$rank, fixef = fe,
-                   fe_levels = lv, fe_vars = pf$fe, fe_sizes = G, fe_dof = est$fe_dof,
-                   fe_dof_exact = est$fe_dof_exact, fe_info = est$info)
-    inference <- if (is.null(clv)) list(vcov_type = "iid")
-                 else list(vcov_type = "cluster", cluster = clv, G_cluster = est$G_cluster)
-    list(fields = fields, named = named, inference = inference,
-         vcov_cluster = if (!is.null(clv)) named(est$vcov_cluster))
+    out <- list(coefficients = stats::setNames(est$b, nm), cov.unscaled = named(est$bread), rank = est$rank,
+                fixef = fe, fe_levels = lv, fe_vars = pf$fe, fe_sizes = stats::setNames(est$G, names(pf$fe)),
+                fe_dof = est$fe_dof, fe_dof_exact = est$fe_dof_exact, fe_info = est$info,
+                nsingletons = rows$nsingle, intercept = TRUE, compressed = FALSE, patterns = est$nobs, rows = nall,
+                vcov_type = "iid")
+    if (!is.null(clv))
+        out[c("vcov_type", "cluster", "G_cluster", "vcov_cluster")] <-
+            list("cluster", clv, est$G_cluster, named(est$vcov_cluster))
+    out
 }
-
-## The lm_xtx object of an FE fit.
-xf_fe_finish <- function(est, cn, pf, lv, clv, nsingle, nall) {
-    sh <- xf_fe_fields(est, cn, pf, lv, clv)
-    sigma2 <- est$rss / est$df.residual
-    fit <- c(sh$fields, list(vcov = sh$named(est$bread * sigma2), sigma = sqrt(sigma2), rss = est$rss,
-                             df.residual = est$df.residual, nobs = est$nobs, nsingletons = nsingle,
-                             tss = est$tss, tss_within = est$tss_within, compressed = FALSE,
-                             patterns = est$nobs, rows = nall, intercept = TRUE))
-    fit[names(sh$inference)] <- sh$inference
-    ## clustered: the covariance of the fit is the clustered one
-    if (!is.null(clv)) fit$vcov <- sh$vcov_cluster
-    class(fit) <- c("xtx_lm_fe", "xtx_lm")
-    fit
-}
-
-## ---------------------------------------------------------------------------
-## Methods
-
-#' @export
-vcov.xtx_lm_fe <- function(object, ...) object$vcov
-
-#' @export
-logLik.xtx_lm_fe <- function(object, ...) {
-    N <- object$nobs
-    val <- 0.5 * (object$sumlogw - N * (log(2 * pi) + 1 - log(N) + log(object$rss)))
-    structure(val, nall = N, nobs = N, df = object$rank + object$fe_dof + 1L, class = "logLik")
-}
-
-#' @export
-print.xtx_lm_fe <- function(x, digits = max(3L, getOption("digits") - 3L), ...) {
-    if (!is.null(x$call)) cat("\nCall:\n", paste(deparse(x$call), sep = "\n", collapse = "\n"), "\n", sep = "")
-    cat("\nFixed effects: ", paste(sprintf("%s (%s)", names(x$fe_sizes),
-                                            xf_fmt_count(x$fe_sizes)), collapse = ", "), "\n", sep = "")
-    xf_print_rows(x, prefix = "")
-    xf_print_coef(x, digits)
-    cat("\n")
-    invisible(x)
-}
-
-#' @export
-summary.xtx_lm_fe <- function(object, ...) {
-    est <- object$coefficients
-    aliased <- is.na(est)
-    keep <- !aliased
-    se <- sqrt(diag(object$vcov)[keep])
-    tval <- est[keep] / se
-    ## clustered: t(G - 1), as fixest
-    tdf <- if (identical(object$vcov_type, "cluster")) object$G_cluster - 1L else object$df.residual
-    coefs <- cbind(Estimate = est[keep], "Std. Error" = se, "t value" = tval,
-                   "Pr(>|t|)" = 2 * stats::pt(abs(tval), tdf, lower.tail = FALSE))
-    ans <- list(call = object$call, terms = object$terms, coefficients = coefs,
-                aliased = aliased, sigma = object$sigma,
-                df = c(object$rank, object$df.residual, length(est)),
-                r.squared = 1 - object$rss / object$tss,
-                within.r.squared = if (object$tss_within > 0) 1 - object$rss / object$tss_within else NA_real_,
-                vcov_type = object$vcov_type, cluster = object$cluster, G_cluster = object$G_cluster,
-                fe_sizes = object$fe_sizes, nobs = object$nobs, nsingletons = object$nsingletons,
-                compressed = FALSE, method = object$method,
-                rows = object$rows)
-    n <- object$nobs
-    ans$adj.r.squared <- 1 - (1 - ans$r.squared) * (n - 1) / object$df.residual
-    class(ans) <- c("summary.xtx_lm_fe", "summary.xtx_lm")
-    ans
-}
-
-#' @export
-print.summary.xtx_lm_fe <- function(x, digits = max(3L, getOption("digits") - 3L),
-                                       signif.stars = getOption("show.signif.stars"), ...) {
-    if (!is.null(x$call)) cat("\nCall:\n", paste(deparse(x$call), sep = "\n", collapse = "\n"), "\n", sep = "")
-    cat("\nObservations: ", xf_fmt_count(x$nobs),
-        if (x$nsingletons) sprintf(" (%s singletons removed)", xf_fmt_count(x$nsingletons)), "\n", sep = "")
-    cat("Fixed effects: ", paste(sprintf("%s (%s)", names(x$fe_sizes), xf_fmt_count(x$fe_sizes)),
-                                 collapse = ", "), "\n", sep = "")
-    cat("Standard errors: ", if (identical(x$vcov_type, "cluster"))
-        sprintf("clustered by %s (%s clusters)", x$cluster, xf_fmt_count(x$G_cluster)) else "iid",
-        "\n", sep = "")
-    xf_print_coefmat(x, digits, signif.stars, ...)
-    cat("\nResidual standard error:", format(signif(x$sigma, digits)),
-        "on", x$df[2L], "degrees of freedom\n")
-    cat("Multiple R-squared: ", formatC(x$r.squared, digits = digits),
-        ",\tWithin R-squared: ", formatC(x$within.r.squared, digits = digits), "\n\n", sep = "")
-    invisible(x)
-}
-
-## The fitted values and residuals of the rows used, as columns.
-xf_fe_columns <- function(object) {
-    x <- object$x
-    if (is.null(x))
-        stop("This needs the fit's data: refit with `model = TRUE`, or use `predict(fit, newdata)`.",
-             call. = FALSE)
-    cols <- object$cols
-    f <- xf_fe_fitted(x, xf_fe_beta(object, x), object$fixef, cols$codes)
-    ## (z is the response minus the offset)
-    list(fitted = if (is.null(cols$off)) f else f + cols$off, resid = cols$z - f)
-}
-
-## Coefficients for the columns of design x (0 for the intercept, absorbed,
-## and for aliased columns).
-xf_fe_beta <- function(object, x) {
-    b <- object$coefficients
-    b[is.na(b)] <- 0
-    beta <- numeric(ncol(x))
-    beta[match(names(b), colnames(x))] <- b
-    beta
-}
-
-#' @export
-residuals.xtx_lm_fe <- function(object, ...) {
-    ## remote: the remote design with the columns .fitted and .resid
-    r <- xf_fe_columns(object)
-    design_output(object$x, list(.fitted = r$fitted, .resid = r$resid), design = TRUE,
-               memory = function(d) stats::naresid(object$na.action, d$.resid))
-}
-
-#' @export
-fitted.xtx_lm_fe <- function(object, ...) {
-    ## remote: a table with .fitted and .resid
-    r <- xf_fe_columns(object)
-    design_output(object$x, list(.fitted = r$fitted, .resid = r$resid),
-               memory = function(d) stats::napredict(object$na.action, d$.fitted))
-}
-
-#' @export
-predict.xtx_lm_fe <- function(object, newdata, se.fit = FALSE,
-                                 interval = c("none", "confidence", "prediction"),
-                                 level = 0.95, na.action = stats::na.pass, ...) {
-    interval <- match.arg(interval)
-    if (isTRUE(se.fit) || interval != "none")
-        stop("With fixed effects, predict() gives the fit only (no `se.fit` or intervals).", call. = FALSE)
-    if (missing(newdata) || is.null(newdata)) return(fitted(object))
-    if (!identical(na.action, stats::na.pass))
-        stop("With fixed effects, predict() keeps every row of `newdata` (na.action = na.pass).", call. = FALSE)
-    ## the design of the new rows (as predict() without FE), their offsets
-    nd <- xf_newdata(object, newdata, stats::na.pass, list(...))
-    Dn <- nd$D
-    keys <- xf_fe_new_keys(object, Dn, newdata)
-    f <- xf_fe_fitted(Dn, xf_fe_beta(object, Dn), object$fixef, keys)
-    if (!is.null(nd$off)) f <- f + nd$off
-    ## a table remotely, a named vector in memory
-    design_output(Dn, list(.fitted = f), memory = function(d) stats::setNames(d$.fitted, dimnames(Dn)[[1L]]))
-}
-
-## The FE of a fit over the rows of a new design Dn: groupings coded
-## against the levels of the fit (NA for levels not in the fit).
-xf_fe_new_keys <- function(object, Dn, newdata) {
-    lapply(seq_along(object$fe_vars), function(j) {
-        vars <- object$fe_vars[[j]]
-        ## (in memory the values of newdata; remotely its columns)
-        key <- if (is.data.frame(newdata)) tryCatch(newdata[vars], error = function(e) NULL) else vars
-        k <- if (!is.null(key)) tryCatch(design_groups(Dn, key, levels = object$fe_levels[[j]]),
-                                         error = function(e) NULL)
-        if (is.null(k))
-            stop(sprintf("`newdata` has no fixed-effect variable among `%s`.", paste(vars, collapse = "`, `")),
-                 call. = FALSE)
-        k
-    })
-}
-
-## fixef(): the FE values, a list with one named vector per FE (fixest's
-## normalization differs: compare sums over FE, or differences within a
-## connected set of levels). The method is registered for fixest's and
-## nlme's fixef() generics when those packages are loaded, without a
-## dependency on them; the values are also `fit$fixef`.
-#' @rawNamespace S3method(fixest::fixef, xtx_lm_fe)
-#' @rawNamespace S3method(nlme::fixef, xtx_lm_fe)
-fixef.xtx_lm_fe <- function(object, ...) object$fixef
-
 
 ## Clustered covariance of a fit of xf_fe_core() (`est`, which keeps
 ## its absorption operator), clusters `cl` (a grouping of

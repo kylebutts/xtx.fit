@@ -171,6 +171,30 @@ if (length(modes) > 1L && full_tests) {
     glm_same(fp, glm(yb ~ xd + f, binomial("probit"), dd), "probit query size")
 }
 
+## predictions on new data from a rank-deficient fit (xd2 = 2 xd): NA where
+## they are not estimable, with one warning; nothing when every row is, in
+## every mode
+ba <- suppressWarnings(glm(yb ~ xd + f + xd2, binomial, dd))
+nd_ok <- dd[1:6, ]
+nd_no <- nd_ok
+nd_no$xd2[c(2, 5)] <- nd_no$xd2[c(2, 5)] + 1
+if (length(modes) > 1L) {
+    DBI::dbWriteTable(con, "nd_ok", nd_ok)
+    DBI::dbWriteTable(con, "nd_no", nd_no)
+}
+for (mode in modes) {
+    aa <- fit_in(mode, yb ~ xd + f + xd2, binomial)
+    new_rows <- function(tab) if (mode$name == "memory") list(newdata = get(tab)) else list(newdata = con, table = tab)
+    r1 <- glm_warnings(as_vec(do.call(predict, c(list(aa, type = "response"), new_rows("nd_ok"))), ".fitted"))
+    expect_identical(r1$warnings, character(), info = mode$name)
+    expect_equal(r1$value, unname(suppressWarnings(predict(ba, nd_ok, type = "response"))), tolerance = 1e-6,
+                 info = mode$name)
+    r2 <- glm_warnings(as_vec(do.call(predict, c(list(aa, type = "response"), new_rows("nd_no"))), ".fitted"))
+    expect_true(any(grepl("non-estimable", r2$warnings)), info = mode$name)
+    expect_identical(which(is.na(r2$value)), c(2L, 5L), info = mode$name)
+    expect_equal(r2$value[-c(2, 5)], r1$value[-c(2, 5)], info = mode$name)
+}
+
 ## a model without coefficients: the deviance is that of the offset alone
 for (fo in list(yp ~ 0, yp ~ 0 + offset(log(e)))) {
     a <- glm_xtx(fo, poisson, dm)

@@ -622,7 +622,7 @@ expect_false(is.null(f$data))
 f <- glm_xtx(k ~ x + f, poisson, d2, weights = w, offset = log(z), na.action = na.exclude)
 expect_identical(fit_names(f), sort(c("coefficients", "rank", "pivot", "R", "tol", "deviance", "null.deviance",
     "aic", "iter", "converged", "boundary", "df.residual", "df.null", "nobs", "rows", "pearson", "zero_weights",
-    "family", "intercept", "compressed", "patterns", "control", "spec", "method", "data", "call", "terms",
+    "family", "intercept", "compressed", "patterns", "control", "spec", "data", "call", "terms",
     "formula", "contrasts", "xlevels", "na.action", "offset_call", "env", "model")))
 expect_inherits(f$na.action, "exclude")
 expect_identical(f$offset_call, quote(log(z)))
@@ -640,20 +640,29 @@ expect_identical(f$offset_call, quote(log(z)))
 expect_identical(f$formula, k ~ x + f)
 
 f <- lm_xtx(yna ~ x | id, d2, weights = w, offset = z, na.action = na.exclude)
-expect_identical(fit_names(f), sort(c("coefficients", "vcov", "vcov_type", "sigma", "rss", "df.residual",
+expect_identical(fit_names(f), sort(c("coefficients", "vcov_type", "sigma", "rss", "df.residual",
     "nobs", "rank", "fixef", "fe_levels", "fe_vars", "fe_sizes", "fe_dof", "fe_dof_exact", "nsingletons",
     "cov.unscaled", "tss", "tss_within", "compressed", "patterns", "rows", "fe_info", "intercept", "weighted",
-    "sumlogw", "x", "cols", "offset_call", "env", "terms", "xlevels", "spec", "na.action", "model", "call")))
+    "sumlogw", "data", "offset_call", "env", "terms", "xlevels", "spec", "na.action", "model", "call")))
+expect_identical(names(f$data), c("design", "y", "weights", "offset", "codes"))
 expect_inherits(f$na.action, "exclude")
 f <- lm_xtx(yna ~ x | id, con, table = "d2", weights = w, offset = z, na.action = na.exclude)
-expect_identical(fit_names(f), sort(c("coefficients", "vcov", "vcov_type", "sigma", "rss", "df.residual",
+expect_identical(fit_names(f), sort(c("coefficients", "vcov_type", "sigma", "rss", "df.residual",
     "nobs", "rank", "fixef", "fe_levels", "fe_vars", "fe_sizes", "fe_dof", "fe_dof_exact", "nsingletons",
     "cov.unscaled", "tss", "tss_within", "compressed", "patterns", "rows", "fe_info", "intercept", "weighted",
-    "sumlogw", "x", "cols", "offset_call", "env", "terms", "xlevels", "spec", "na.action", "method", "call")))
+    "sumlogw", "data", "offset_call", "env", "terms", "xlevels", "spec", "na.action", "method", "call")))
 expect_inherits(f$na.action, "xtx_remote_exclude")
 f <- glm_xtx(k ~ x | id, poisson, d2, weights = w, offset = log(z), na.action = na.exclude)
 expect_inherits(f$na.action, "exclude")
 expect_identical(f$rows, 39L)
+expect_identical(names(f$data), c("design", "y", "weights", "offset", "codes"))
+expect_inherits(model.frame(f), "data.frame")
+## the classes of a fit: its kind, then "xtx_fit" (on which the methods
+## dispatch)
+expect_identical(class(f), c("xtx_glm_fe", "xtx_glm", "xtx_fit"))
+expect_identical(class(lm_xtx(yna ~ x | id, d2)), c("xtx_lm_fe", "xtx_lm", "xtx_fit"))
+expect_identical(class(lm_xtx(yna ~ x, d2)), c("xtx_lm", "xtx_fit"))
+expect_identical(class(glm_xtx(k ~ x, poisson, d2)), c("xtx_glm", "xtx_fit"))
 f <- glm_xtx(k ~ x | id, poisson, con, table = "d2", weights = w, offset = log(z), na.action = na.exclude)
 expect_inherits(f$na.action, "xtx_remote_exclude")
 

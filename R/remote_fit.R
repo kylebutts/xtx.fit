@@ -46,12 +46,12 @@
 #' temporary views, of class `xtx_remote_table`, with all the columns of the
 #' remote data): `fitted(fit)` (columns `.fitted` and `.resid`; with
 #' `na.exclude`, the rows with missing values too, with `NULL`), and
-#' `predict(fit)` or `predict(fit, newdata = con, table = ...)` (column
-#' `.fitted`; with `se.fit = TRUE`, `.se.fit`, and the attributes `df` and
-#' `residual.scale`; with intervals, `.lwr` and `.upr`; for a rank-deficient
-#' fit, `.nonestim`, the non-estimable cases flagged by `rankdeficient` as in
-#' [stats::predict.lm()], with its warnings), computed by the same code as
-#' in memory, in SQL.
+#' `predict(fit)` or
+#' `predict(fit, newdata = con, table = ...)` (column `.fitted`; with
+#' `se.fit = TRUE`, `.se.fit`, and the attributes `df` and `residual.scale`;
+#' with intervals, `.lwr` and `.upr`; from a rank-deficient fit, `NULL`
+#' where a prediction on new data is not estimable, with a warning),
+#' computed by the same code as in memory, in SQL.
 #' `residuals(fit)` returns the remote design of the fit with two more
 #' columns, `.fitted` and `.resid`, which can scale its rows: for
 #' heteroskedasticity-consistent and clustered standard errors,
@@ -71,8 +71,8 @@
 #' * Results with one value per row are tables in the database, not
 #'   vectors: `fitted()` (`.fitted`, `.resid`), `predict()` (`.fitted`;
 #'   `se.fit` as a column `.se.fit` with attributes `df` and
-#'   `residual.scale`, instead of a list; `.nonestim` instead of the
-#'   attribute `"non-estim"`), and `residuals()`, a remote design.
+#'   `residual.scale`, instead of a list), and `residuals()`, a remote
+#'   design.
 #' * These tables have no row order: rows are matched to the data through
 #'   its columns, which every table keeps.
 #' * `compress = "auto"` decides from other evidence than in memory (see
