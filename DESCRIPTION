@@ -1,0 +1,25 @@
+Package: xtx.fit
+Type: Package
+Title: Linear and Generalized Linear Models on 'xtx' Design Matrices
+Version: 0.0.1
+Date: 2026-11-26
+Authors@R: 
+    person("Vincent", "Arel-Bundock", role = c("aut", "cre"),
+           email = "vincent.arel-bundock@umontreal.ca",
+           comment = c(ORCID = "0000-0003-2042-7063"))
+Description: Fits linear models and generalized linear models, with or
+    without absorbed fixed effects, on the design matrices of the 'xtx'
+    package, without forming the dense model matrix. Results match those of
+    'stats::lm()', 'stats::glm()' and the fixed-effects estimators of
+    'fixest' up to rounding. The same code fits data in memory and remote
+    data (DuckDB tables or queries, Parquet files), with compression of rows
+    that share a design pattern.
+License: GPL (>= 2)
+URL: https://github.com/vincentarelbundock/xtx.fit
+BugReports: https://github.com/vincentarelbundock/xtx.fit/issues
+Depends: R (>= 4.4.0)
+Imports: xtx, checkmate, stats
+Suggests: tinytest, DBI, duckdb, fixest, nlme, splines
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+Config/roxygen2/version: 8.1.1

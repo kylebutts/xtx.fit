@@ -1,0 +1,9 @@
+.Rhistory
+.RData
+.Rproj.user/
+*-Ex.R
+/*.tar.gz
+/*.Rcheck/
+/.rlib/
+*.o
+*.so
