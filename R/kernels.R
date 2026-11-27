@@ -104,7 +104,7 @@ xf_c_binomial_ll <- function(m, y, w, mu) {
     kk <- round(m * y)
     mm <- round(m)
     col_ifelse(m > 0, w / m, 0) *
-        (lgamma(mm + 1) - lgamma(kk + 1) - lgamma(mm - kk + 1) +
+        (xf_lgamma_positive(mm + 1) - xf_lgamma_positive(kk + 1) - xf_lgamma_positive(mm - kk + 1) +
          col_ifelse(kk > 0, kk * log(mu), 0) + col_ifelse(mm - kk > 0, (mm - kk) * log(1 - mu), 0))
 }
 

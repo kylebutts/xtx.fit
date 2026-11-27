@@ -215,7 +215,7 @@ column_family <- function(family) {
     cf$loglik <- function(y, mu, w, m = NULL, disp = NULL) {
         switch(k$aic,
             binomial = xf_c_binomial_ll(m, y, w, mu),
-            poisson = w * col_ifelse(y == 0, -mu, y * log(mu) - mu - lgamma(y + 1)),
+            poisson = w * col_ifelse(y == 0, -mu, y * log(mu) - mu - xf_lgamma_positive(y + 1)),
             Gamma = {
                 a <- 1 / disp
                 w * (-lgamma(a) - a * log(mu * disp) + (a - 1) * log(y) - y / (mu * disp))

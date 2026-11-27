@@ -84,6 +84,8 @@ xf_dnorm <- function(x) col_math(x, "dnorm")
 xf_pcauchy <- function(x) col_math(x, "pcauchy")
 ## the logarithm of values known to be positive
 xf_log_positive <- function(x) col_math(x, "log_positive")
+## lgamma() of values known to be positive (counts plus one)
+xf_lgamma_positive <- function(x) if (xf_is_column(x)) col_math(x, "lgamma_positive") else lgamma(x)
 
 ## The sum of a column over the rows (NA when a value is missing).
 xf_sum <- function(x) as.double(unname(col_sums(x)))
