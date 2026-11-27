@@ -1,17 +1,16 @@
 ## Generalized linear models with absorbed fixed effects:
 ## glm_xtx(y ~ x | fe1 + fe2, family, data).
 ##
-## The IRLS iterations of glm.fit() (xf_glm_loop(), glm.R), with the
-## weighted least squares step of each iteration replaced by the estimator
-## of linear models with fixed effects (xf_fe_core()): the working
-## response z on the design, with the working weights, absorbing the FE.
-## The parameters of the loop are the slopes and the FE values together
-## (theta = c(b, fe_1, ..., fe_K)), so that its step halving, convergence
-## rule (the deviance criterion of glm.fit()) and warnings are those of
-## glm(); the linear predictor is X b + sum_k fe_k[code_k] + offset, a
-## product with the design and lookups of the FE values (xf_fe_fitted()).
-## Everything runs on the primitives, so the same code fits data in memory
-## and remote data.
+## The loop of every GLM (xf_irls(), glm.R) on the rows of the design, with
+## the estimator of linear models with fixed effects (xf_fe_core()) as its
+## weighted least squares step: the working response on the design, with the
+## working weights, absorbing the FE. The parameters of the loop are the
+## slopes and the FE values together (theta = c(b, fe_1, ..., fe_K)), so
+## that its step halving, convergence rule (the deviance criterion of
+## glm.fit()) and warnings are those of glm(); the linear predictor is
+## X b + sum_k fe_k[code_k] + offset, a product with the design and lookups
+## of the FE values (xf_fe_fitted()). Everything runs on the primitives, so
+## the same code fits data in memory and remote data.
 ##
 ## The reduced system of the FE changes with the working weights at each
 ## iteration; conjugate gradients start from the solution of the previous
@@ -30,26 +29,30 @@
 ## (fixest's ssc() defaults); clustered by one variable as for linear
 ## models (scores w e (MX), corrected for FE not nested in the clusters).
 
-## The weighted least squares steps of a GLM with FE (the `solver` of
-## xf_glm_fit()): parameters theta = c(b, fe_1, ..., fe_K), b the
-## coefficients of the columns of x but the intercept (absorbed).
-xf_fe_solver <- function(x, codes, tol, opts) {
-    p <- ncol(x)
+## The units of a GLM with FE for the loop (see xf_irls()): the rows of
+## the design x, with parameters theta = c(b, fe_1, ..., fe_K), b the
+## coefficients of the columns of x but the intercept (absorbed). `cols`:
+## the columns of the rows, with the FE groupings `codes`. Also: split(theta)
+## (the coefficients of every column of x, `beta`, and the FE values, `fe`),
+## we(theta) (the weighted residuals of the last step at its solution theta,
+## for the cluster scores) and `warm` (the state the steps keep: the
+## solution of the reduced system, a warm start for the next one, and the
+## iterations of conjugate gradients).
+xf_fe_units <- function(x, cols, tol, opts) {
+    codes <- cols$codes
     xcols <- xf_xcols(x)
     px <- length(xcols)
     G <- vapply(codes, function(g) g$G, 1L)
     offs <- c(0L, cumsum(G))
     warm <- new.env(parent = emptyenv())
+    split <- function(theta) {
+        beta <- numeric(ncol(x))
+        beta[xcols] <- theta[seq_len(px)]
+        list(beta = beta, fe = lapply(seq_along(G), function(k) theta[px + offs[k] + seq_len(G[k])]))
+    }
     lin <- function(theta) {
-        Th <- as.matrix(theta)
-        beta <- matrix(0, p, ncol(Th))
-        beta[xcols, ] <- Th[seq_len(px), ]
-        fe <- lapply(seq_along(G), function(k) Th[px + offs[k] + seq_len(G[k]), , drop = FALSE])
-        if (!is.matrix(theta)) {
-            beta <- beta[, 1L]
-            fe <- lapply(fe, function(v) v[, 1L])
-        }
-        xf_fe_fitted(x, beta, fe, codes)
+        s <- split(theta)
+        xf_fe_fitted(x, s$beta, s$fe, codes)
     }
     wls <- function(w2, z) {
         ## (the residuals, for clustered standard errors, only for the last
@@ -57,20 +60,16 @@ xf_fe_solver <- function(x, codes, tol, opts) {
         est <- xf_fe_core(x, list(z = z, w = w2, codes = codes), tol, opts, warm = warm, resid_final = FALSE)
         warm$w2 <- w2
         warm$z <- z
-        b0 <- est$b
-        b0[is.na(b0)] <- 0
-        list(coefficients = c(b0, unlist(est$fe, use.names = FALSE)), rank = est$rank + est$fe_dof,
-             aliased = c(is.na(est$b), rep(FALSE, sum(G))), est = est)
+        aliased <- c(is.na(est$b), rep(FALSE, sum(G)))
+        theta <- c(est$b, unlist(est$fe, use.names = FALSE))
+        theta[aliased] <- 0
+        list(theta = theta, rank = est$rank + est$fe_dof, aliased = aliased, est = est)
     }
-    ## the weighted residuals of the last step, est its fit
-    we <- function(est) {
-        b0 <- est$b
-        b0[is.na(b0)] <- 0
-        ## (remotely f binds on the frame of z and w2, with which it combines)
-        f <- lin(c(b0, unlist(est$fe, use.names = FALSE)))
-        warm$w2 * (warm$z - f)
-    }
-    list(lin = lin, wls = wls, we = we, np = px + sum(G), warm = warm, xcols = xcols, G = G, offs = offs)
+    ## (remotely the fitted values bind on the frame of z and w2, with which
+    ## they combine)
+    we <- function(theta) warm$w2 * (warm$z - lin(theta))
+    list(y = cols$y, W = cols$w, off = cols$off %||% 0, C = 0, n = cols$n, cbind = cols$cbind, np = px + sum(G),
+         table = TRUE, lin = lin, wls = wls, split = split, we = we, warm = warm)
 }
 
 ## Does the link give infinite FE for levels with an all-0 (all-1)
@@ -84,23 +83,23 @@ xf_fe_bounds <- function(family) {
 ## parent frame.
 xf_fe_glm <- function(call, env, formula, family, data, start, control, contrasts, compress, model,
                       vcov, fixef.rm, dots) {
-    k <- xf_column_family(family)
+    cf <- xf_column_family(family)
     ## (arguments checked by glm_xtx(): checks.R)
     pf <- xf_fe_parse(formula)
     clv <- xf_fe_vcov_arg(vcov)
     fixef.rm <- xf_fe_rm_arg(fixef.rm, glm = TRUE)
     ## the design of the rows with complete variables, and the columns of the
     ## response, weights and offset (remote_fit.R)
-    base <- xf_problem(call, env, pf$main, data, contrasts, dots, family = k, fe = pf$fe, cluster = clv)
+    base <- xf_problem(call, env, pf$main, data, contrasts, dots, family = cf, fe = pf$fe, cluster = clv)
     prob <- xf_fe_rows(base, fixef.rm, xf_fe_bounds(family))
-    cols <- prob$cols
-    res <- xf_fe_glm_estimate(prob$x, cols, cols$codes, cols$cl, family, control)
-    fit <- res$fit
-    est <- res$est
     x <- prob$x
-    sh <- xf_fe_fields(est, colnames(x), pf, prob$levels, clv)
+    cols <- prob$cols
+    res <- xf_fe_glm_estimate(x, cols, family, cf, control)
+    sh <- xf_fe_fields(res$est, colnames(x), pf, prob$levels, clv)
+    fit <- res$fit
     fit[names(sh$fields)] <- sh$fields
-    fit$pivot <- fit$R <- NULL
+    fit$compressed <- FALSE
+    fit$patterns <- fit$rows
     fit$nsingletons <- prob$nsingle
     fit$nperfect <- prob$nperfect
     fit$fixef.rm <- fixef.rm
@@ -110,7 +109,6 @@ xf_fe_glm <- function(call, env, formula, family, data, start, control, contrast
     if (!is.null(clv)) fit$vcov_cluster <- sh$vcov_cluster
     ## the rows of the fit: the design (not centered) and its columns
     fit$data <- list(design = x, y = cols$y, weights = cols$w, offset = cols$off, codes = cols$codes)
-    fit$solver_fit <- NULL
     fit$call <- call
     fit$terms <- base$terms
     fit$formula <- formula
@@ -122,7 +120,7 @@ xf_fe_glm <- function(call, env, formula, family, data, start, control, contrast
     fit$rows <- base$nall
     ## (remotely, na.exclude pads the results with every row not used:
     ## na_action.R)
-    fit$na.action <- xf_na_result(base, prob$rows, prob$x)
+    fit$na.action <- xf_na_result(base, prob$rows, x)
     fit$method <- if (inherits(x, "xtx_remote")) "SQL iterations"
     ## (the data of a remote fit stay in the database: always kept)
     if (!model && is.null(fit$method)) fit$data <- NULL
@@ -130,44 +128,26 @@ xf_fe_glm <- function(call, env, formula, family, data, start, control, contrast
     fit
 }
 
-## The fit, on the design with numeric variables centered when that is
-## exact (design_center(); coefficients, covariance and FE mapped back with
-## xf_fe_uncenter()), else on the design. Returns list(fit (of
-## xf_glm_fit()), est (slopes b, FE values fe, bread, cluster covariance,
-## degrees of freedom), fe_iter).
-xf_fe_glm_estimate <- function(x, cols, codes, cl, family, control) {
+## The fit (xf_fe_centered(): on the centered design when that is exact).
+## Returns list(fit (the fields every GLM shares, xf_glm_result()), est
+## (the last weighted least squares fit, of xf_fe_core(), with the slopes b
+## and the FE values fe of the fit, and the cluster covariance), fe_iter).
+xf_fe_glm_estimate <- function(x, cols, family, cf, control) {
     opts <- xf_fe_control()
-    ## aliasing: fixest's criterion, with feglm()'s collin.tol = 1e-9
-    tol <- 1e-9
-    nms <- names(Filter(Negate(is.null), cols[intersect(xf_row_columns, names(cols))]))
-    ## (the columns carried over to the centered design)
-    ctr <- if (opts$center) design_center(x, list(cols = cols[nms], codes = codes, cl = cl)) else NULL
-    run <- function(xx, cc0) {
-        cc <- cols
-        for (nm in nms) if (!is.null(cc0$cols[[nm]])) cc[[nm]] <- cc0$cols[[nm]]
-        cd <- cc0$codes
-        cl2 <- cc0$cl
-        solver <- xf_fe_solver(xx, cd, tol, opts)
-        fit <- xf_glm_fit(xx, cc, family, NULL, control, TRUE, FALSE, solver = solver)
-        est <- fit$solver_fit$est
+    xf_fe_centered(x, cols, opts$center, function(x, cols) {
+        ck <- xf_glm_checks(cols, cf, NULL)
+        ## aliasing: fixest's criterion, with feglm()'s collin.tol = 1e-9
+        u <- xf_fe_units(x, cols, 1e-9, opts)
+        res <- xf_irls(u, cf, control, ck$n)
+        if (is.null(res)) stop(xf_start_msg, call. = FALSE)
+        est <- res$fit$est
         ## (the scores from the absorption operator of the last step)
-        if (!is.null(cl2)) est <- xf_fe_cluster(est, cl2, solver$we(est))
-        th <- fit$coefficients
-        px <- length(solver$xcols)
-        est$b <- th[seq_len(px)]
-        est$fe <- lapply(seq_along(solver$G), function(j) th[px + solver$offs[j] + seq_len(solver$G[j])])
+        if (!is.null(cols$cl)) est <- xf_fe_cluster(est, cols$cl, u$we(res$fit$theta))
+        est$b <- replace(res$theta[seq_along(est$b)], is.na(est$b), NA_real_)
+        est$fe <- u$split(res$theta)$fe
         est$we <- est$absorb <- NULL
-        list(fit = fit, est = est, fe_iter = solver$warm$iter)
-    }
-    if (!is.null(ctr)) {
-        r <- run(ctr$x, ctr$cols)
-        est <- xf_fe_uncenter(r$est, ctr)
-        if (!is.null(est)) {
-            r$est <- est
-            return(r)
-        }
-    }
-    run(x, list(cols = cols[nms], codes = codes, cl = cl))
+        list(fit = xf_glm_result(res, u, res, cols, family, cf, ck, control, TRUE), est = est, fe_iter = u$warm$iter)
+    })
 }
 
 ## The linear predictor of a GLM fit on the rows of design x: X b, plus the

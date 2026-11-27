@@ -37,17 +37,17 @@ expect_equal(nq(lm_xtx(y ~ xd + f, con, table = "d", weights = "w", compress = T
 ## them: no view per product, no statement per projection)
 expect_equal(nq(glm_xtx(yb ~ x1 + f, binomial, con, table = "d", compress = FALSE)), 27L,
              info = "logit")
-expect_equal(nq(glm_xtx(yb ~ xd + f, binomial, con, table = "d", compress = TRUE)), 16L,
+expect_equal(nq(glm_xtx(yb ~ xd + f, binomial, con, table = "d", compress = TRUE)), 11L,
              info = "logit compressed")
 expect_equal(nq(glm_xtx(yb ~ x1 + f, binomial("probit"), con, table = "d", compress = FALSE)), 32L,
              info = "probit")
-expect_equal(nq(glm_xtx(yb ~ xd + f, binomial("probit"), con, table = "d", compress = TRUE)), 21L,
+expect_equal(nq(glm_xtx(yb ~ xd + f, binomial("probit"), con, table = "d", compress = TRUE)), 16L,
              info = "probit compressed")
 ## Raw-key FE summaries and residual refinement.
 expect_equal(nq(lm_xtx(y ~ x1 + xd | a + b, con, table = "d")), 20L, info = "FE-LM")
 expect_equal(nq(lm_xtx(y ~ x1 + xd | a + b, con, table = "d", vcov = ~a)), 24L,
              info = "FE-LM cluster")
-expect_equal(nq(glm_xtx(yp ~ x1 + xd | a + b, poisson, con, table = "d", vcov = ~a)), 126L,
+expect_equal(nq(glm_xtx(yp ~ x1 + xd | a + b, poisson, con, table = "d", vcov = ~a)), 122L,
              info = "FE-GLM Poisson cluster")
 
 ## the counter sees statements xtx_query() does not log

@@ -171,6 +171,33 @@ if (length(modes) > 1L && full_tests) {
     glm_same(fp, glm(yb ~ xd + f, binomial("probit"), dd), "probit query size")
 }
 
+## a model without coefficients: the deviance is that of the offset alone
+for (fo in list(yp ~ 0, yp ~ 0 + offset(log(e)))) {
+    a <- glm_xtx(fo, poisson, dm)
+    b <- glm(fo, poisson, dd)
+    info <- deparse(fo)
+    expect_equal(deviance(a), deviance(b), info = info)
+    expect_equal(a$null.deviance, b$null.deviance, info = info)
+    expect_equal(AIC(a), AIC(b), info = info)
+    expect_equal(df.residual(a), df.residual(b), info = info)
+    expect_identical(a$iter, 0L, info = info)
+}
+
+## patterns whose starting values are not valid, where those of the rows
+## are (inverse link: a pattern whose mean response is zero, no response
+## being zero): the fit runs on the rows, in every mode
+dz <- data.frame(x = rep(1:4, each = 6))
+dz$y <- 1 / (0.2 + 0.3 * dz$x) + rep(c(-0.05, 0.03, 0.02, -0.04, 0.01, 0.03), 4)
+dz$y[1:6] <- c(-1.5, 1.5, -1, 1, -0.5, 0.5)
+bz <- glm(y ~ x, gaussian("inverse"), dz)
+if (length(modes) > 1L) DBI::dbWriteTable(con, "dz", dz)
+for (mode in modes) {
+    az <- if (mode$name == "memory") glm_xtx(y ~ x, gaussian("inverse"), dz, compress = TRUE)
+          else glm_xtx(y ~ x, gaussian("inverse"), con, table = "dz", compress = TRUE)
+    expect_false(az$compressed, info = mode$name)
+    glm_same(az, bz, paste("patterns without valid starting values", mode$name))
+}
+
 ## initialize's checks
 expect_error(glm_xtx(yg - 3 ~ x, Gamma, dm), "non-positive values")
 expect_error(glm_xtx(yp - 1 ~ x, poisson, dm), "negative values")

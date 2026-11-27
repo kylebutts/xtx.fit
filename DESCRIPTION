@@ -12,8 +12,9 @@ Description: Fits linear models and generalized linear models, with or
     package, without forming the dense model matrix. Holds the fitting
     layers themselves: the input stage, weighted least squares, families
     as functions of columns and the absorption of fixed effects. Results match those of
-    'stats::lm()', 'stats::glm()' and the fixed-effects estimators of
-    'fixest' up to rounding. The same code fits data in memory and remote
+    'stats::lm()' up to rounding, and those of 'stats::glm()' and the
+    fixed-effects estimators of 'fixest' up to the convergence tolerance of
+    their iterations. The same code fits data in memory and remote
     data (DuckDB tables or queries, Parquet files), with compression of rows
     that share a design pattern.
 License: GPL (>= 2)

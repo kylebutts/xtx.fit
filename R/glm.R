@@ -1,26 +1,36 @@
-## Generalized linear models fitted by IRLS on a design, in memory or remote,
-## with one implementation on the exports of xtx: the response, weights,
-## linear predictor, fitted means and working weights are columns (numeric
-## vectors in memory, SQL expressions remotely), the family is
-## xf_column_family(), the weighted least squares steps are xf_wls() (qr()
-## of the scaled design), and the sums over rows are col_sums().
+## Generalized linear models fitted by iteratively reweighted least squares
+## (IRLS) on a design, in memory or remote, with one implementation on the
+## exports of xtx: the response, weights, linear predictor, fitted means and
+## working weights are columns (numeric vectors in memory, SQL expressions
+## remotely), the family is xf_column_family(), and the sums over rows are
+## col_sums().
 ##
-## The iterations are those of glm.fit(), step for step: same starting
-## values (family$initialize, or start), same weighted least squares problem
-## at each iteration (lm()'s pivoting with glm.fit()'s tolerance), same step
-## halving, the same convergence rule and the same warnings.
+## One loop (xf_irls()) fits every model. It runs on "units", which give it
+## the two operations that differ between models: the linear predictor at
+## parameters, and the weighted least squares step. The units are
+##  * the rows of a design (xf_glm_units(): steps by xf_wls(), qr() of the
+##    scaled design with lm()'s pivoting and glm.fit()'s tolerance);
+##  * the patterns of rows that share their design inputs and their offset
+##    (the same, on the design of the patterns);
+##  * the rows of a design with fixed effects (xf_fe_units(), fe_glm.R:
+##    steps by xf_fe_core(), with the slopes and the FE values as
+##    parameters).
 ##
-## Compression. Rows that share a design pattern share eta and mu (a fit
-## with an offset is not compressed). For every supported family the
-## deviance has the form dev(y, mu, w) = w (sat(y) + y h(mu) + k(mu)), so
-## at fixed eta the working weights and responses of a pattern depend on
-## its rows only through the sum of the prior weights W and the weighted
-## mean response ybar: the iterations on the patterns, with weights W and
-## response ybar, are those on the rows, and the deviance of the rows is
-## that of the patterns plus C = sum_i w_i sat(y_i) - sum_g W_g sat(ybar_g)
-## (for the Gaussian, the within-pattern sum of squares). The first
-## iteration starts from per-row values, so it runs on the rows; the AIC,
-## dispersion and null deviance are computed on the rows at the end.
+## The loop is that of glm.fit(): starting values from family$initialize or
+## `start`, step halving, the deviance convergence rule and the warnings.
+## On rows its steps are those of glm.fit(); on patterns it starts from the
+## starting values of the patterns and reaches the same optimum.
+##
+## Compression. Rows that share a design pattern and an offset share eta
+## and mu. For every supported family the deviance has the form
+## dev(y, mu, w) = w (sat(y) + y h(mu) + k(mu)), so at fixed eta the working
+## weights and responses of a pattern depend on its rows only through the
+## sum of the prior weights W and the weighted mean response ybar: a step on
+## the patterns, with weights W and response ybar, is the step on the rows,
+## and the deviance of the rows is that of the patterns plus
+## C = sum_i w_i sat(y_i) - sum_g W_g sat(ybar_g) (for the Gaussian, the
+## within-pattern sum of squares). The AIC, the dispersion and the null
+## deviance are sums over the rows, computed once at the end.
 
 #' Generalized linear models without the model matrix
 #'
@@ -30,18 +40,18 @@
 #' and a response `y` (like [stats::glm.fit()]), or remote data (see
 #' *Remote data* below).
 #'
-#' **Method.** The iterations are those of [glm.fit()]: the same starting
-#' values (from `family$initialize`, or `start`), the
-#' same weighted least squares problem at each iteration, solved with
-#' [qr()][xtx::design_qr] on the scaled design (columns pivoted, and aliased
-#' columns detected, as in `glm.fit()`, with its tolerance
-#' `min(1e-7, epsilon / 1000)`), the same step halving when the deviance is
-#' not finite or the fitted values are invalid, the same convergence rule
-#' `|dev - dev_old| / (|dev| + 0.1) < epsilon`, and the same warnings
+#' **Method.** The iterations are those of [glm.fit()]: starting values
+#' from `family$initialize` or `start`, a weighted least squares problem at
+#' each iteration, solved with [qr()][xtx::design_qr] on the scaled design
+#' (columns pivoted, and aliased columns detected, as in `glm.fit()`, with
+#' its tolerance `min(1e-7, epsilon / 1000)`), step halving when the
+#' deviance is not finite or the fitted values are invalid, the convergence
+#' rule `|dev - dev_old| / (|dev| + 0.1) < epsilon`, and the same warnings
 #' (non-convergence, boundary, fitted probabilities numerically 0 or 1).
-#' Results agree with those of `glm()` up to floating point rounding: the
-#' number of iterations is the same, and the coefficients, covariance
-#' matrix, deviances and AIC agree to many more digits than `epsilon`.
+#' The fit reaches the optimum of `glm()`, with the same aliased
+#' coefficients and degrees of freedom. Both stop within `epsilon` of it,
+#' not at the same point: at the default `epsilon` coefficients agree to
+#' about `1e-4` standard errors, and to rounding as `epsilon` gets smaller.
 #'
 #' **Compression.** Rows with the same design pattern and the same offset
 #' have the same fitted value. For every family that `glm_xtx()`
@@ -49,11 +59,11 @@
 #' `w * (a(y) + y * h(mu) + k(mu))`, so at fixed coefficients a pattern
 #' contributes to each iteration only through the sum of its prior weights
 #' and its weighted mean response, and to the deviance through a constant
-#' that is computed once. The fit then runs on the patterns and gives the
-#' results of the fit on every row, with the same iterations (the first
-#' iteration, which starts from per-row values, runs on the rows). The AIC,
-#' the dispersion and the null deviance are computed from the rows. A fit
-#' with an offset is not compressed. `compress` works as in [lm_xtx()].
+#' that is computed once. The fit then runs on the patterns, from their
+#' starting values, and reaches the optimum of the fit on every row (it
+#' runs on the rows when the starting values of the patterns are not valid
+#' and those of the rows are). The AIC, the dispersion and the null deviance
+#' are computed from the rows. `compress` works as in [lm_xtx()].
 #'
 #' **Families.** The families of [stats::family]: `binomial`, `poisson`,
 #' `gaussian`, `Gamma`, `inverse.gaussian`, `quasibinomial`, `quasipoisson`
@@ -74,13 +84,13 @@
 #'
 #' **Fixed effects.** A formula `y ~ x | fe1 + fe2` absorbs fixed effects
 #' (FE), as [fixest::feglm()] and [fixest::fepois()]: each FE is a variable
-#' or an interaction `a^b`. The iterations are those of `glm.fit()` (same
-#' starting values, step halving, deviance convergence rule and warnings),
-#' with the slopes and the FE values as parameters; the weighted least
-#' squares step of each iteration is the estimator of linear models with
-#' FE of [lm_xtx()] (sums over rows, the largest FE eliminated exactly,
-#' the others solved densely or by conjugate gradients), so the dummies are
-#' never formed. The same code fits data in memory and remote data.
+#' or an interaction `a^b`. The iterations are the same (starting values,
+#' step halving, deviance convergence rule and warnings), with the slopes
+#' and the FE values as parameters; the weighted least squares step of each
+#' iteration is the estimator of linear models with FE of [lm_xtx()] (sums
+#' over rows, the largest FE eliminated exactly, the others solved densely
+#' or by conjugate gradients), so the dummies are never formed. The same
+#' code fits data in memory and remote data.
 #' * Rows: rows with a missing value in the model, FE or cluster variables,
 #'   or a zero weight, are dropped; then, iteratively, rows whose FE level
 #'   the FE fit perfectly, as fixest's `fixef.rm`: `"perfect_fit"`
@@ -252,32 +262,25 @@ xf_true <- function(cond) cond & !is.na(cond)
 ## column remotely.
 xf_mult <- function(x, b) if (is.matrix(b)) x %*% b else drop(x %*% b)
 
-## Columns computed once, together (col_compute() of their cbind(): one
-## frame remotely, so that they combine with each other): a list of the
-## columns.
-xf_compute_all <- function(...) {
-    m <- col_compute(do.call(cbind, unname(list(...))), table = FALSE)
-    lapply(seq_len(...length()), function(j) m[, j])
-}
-
 ## The checks of glm() and of the family's initialize, and the sums every
-## fit needs, in one pass over the rows.
-xf_glm_checks <- function(cols, k, start) {
+## fit needs, in one pass over the rows. `cf`: the family on columns
+## (xf_column_family()).
+xf_glm_checks <- function(cols, cf, start) {
     y <- cols$y
     w <- cols$w
     one <- 0 * y + 1
     zero <- 0 * y
     count <- xf_true
     sums <- list(n = one, nz = count(w != 0), sw = w, swy = w * y,
-                 maxn = if (k$binomial) count(cols$n > 1) else zero,
-                 slw = if (k$aic == "gaussian") col_ifelse(w > 0, log(w), 0) else zero,
+                 maxn = if (cf$binomial) count(cols$n > 1) else zero,
+                 slw = if (cf$aic == "gaussian") col_ifelse(w > 0, log(w), 0) else zero,
                  nzero = count(w == 0), neg = count(w < 0), infw = count(abs(w) == Inf),
-                 ly = if (k$aic == "inverse.gaussian") col_ifelse(y > 0, w * log(y), 0) else zero,
-                 nonint = if (k$aic == "poisson") count(y != round(y)) else zero)
+                 ly = if (cf$aic == "inverse.gaussian") col_ifelse(y > 0, w * log(y), 0) else zero,
+                 nonint = if (cf$aic == "poisson") count(y != round(y)) else zero)
     chk <- list()
     add <- function(cond, msg, type = "error") chk[[length(chk) + 1L]] <<- list(cond = cond, msg = msg, type = type)
-    fam <- k$family
-    if (k$binomial && !cols$cbind) add(y < 0 | y > 1, "y values must be 0 <= y <= 1")
+    fam <- cf$family
+    if (cf$binomial && !cols$cbind) add(y < 0 | y > 1, "y values must be 0 <= y <= 1")
     if (fam == "binomial" && !cols$cbind)
         add(abs(w * y - round(w * y)) > 0.001, "non-integer #successes in a binomial glm!", "warning")
     if (fam == "binomial" && cols$cbind)
@@ -287,8 +290,8 @@ xf_glm_checks <- function(cols, k, start) {
     if (fam == "quasipoisson") add(y < 0, "negative values not allowed for the 'quasiPoisson' family")
     if (fam == "Gamma") add(y <= 0, "non-positive values not allowed for the 'Gamma' family")
     if (fam == "inverse.gaussian") add(y <= 0, "positive values only are allowed for the 'inverse.gaussian' family")
-    if (fam == "gaussian" && is.null(start) && k$link %in% c("inverse", "log"))
-        add(if (k$link == "inverse") y == 0 else y <= 0, "cannot find valid starting values: please specify some")
+    if (fam == "gaussian" && is.null(start) && cf$link %in% c("inverse", "log"))
+        add(if (cf$link == "inverse") y == 0 else y <= 0, xf_start_msg)
     all_cols <- c(sums, lapply(chk, function(x) count(x$cond)))
     s <- unname(do.call(col_sums, unname(all_cols)))
     ck <- stats::setNames(as.list(s[seq_along(sums)]), names(sums))
@@ -304,28 +307,15 @@ xf_glm_checks <- function(cols, k, start) {
     ck
 }
 
-## ---- the fit ------------------------------------------------------------------
-##
-## The iterations of glm.fit() (xf_glm_loop()) run on "units": the rows of the
-## design (columns: vectors in memory, SQL remotely), or the patterns of
-## rows that share their design inputs (design_patterns(), vectors), with the
-## response ybar (the weighted mean of y), the prior weights W (their sum)
-## and the deviance plus C, the part of the deviance of the rows that does
-## not depend on the coefficients. The first iteration starts from per-row
-## values, so it always runs on the rows.
+xf_start_msg <- "cannot find valid starting values: please specify some"
 
-## `solver`: NULL (the weighted least squares steps are qr() of the scaled
-## design), or the steps of another problem with the same loop: list(lin,
-## wls, np), lin(theta) the linear predictor (without offset) at
-## parameters theta (a vector, or a matrix with one column per parameter
-## vector: several columns), wls(w2, z) the weighted least squares step
-## (as xf_glm_wls_design()), np the number of parameters (fixed effects:
-## xf_fe_solver()). The fit is then not compressed and has no `start`.
-## (`cf` and `k`: the family on columns, xf_column_family(); one object.)
-xf_glm_fit <- function(x, cols, family, start, control, intercept, compress, solver = NULL) {
+## ---- the fit ------------------------------------------------------------------
+
+## The fit of a design without fixed effects: on its patterns when rows
+## share them, else on its rows.
+xf_glm_fit <- function(x, cols, family, start, control, intercept, compress) {
     cf <- xf_column_family(family)
-    k <- cf
-    ck <- xf_glm_checks(cols, k, start)
+    ck <- xf_glm_checks(cols, cf, start)
     tol <- min(1e-07, control$epsilon / 1000)
     p <- ncol(x)
     if (!is.null(start) && length(start) != p)
@@ -333,286 +323,219 @@ xf_glm_fit <- function(x, cols, family, start, control, intercept, compress, sol
                       p, paste(deparse(colnames(x)), collapse = ", ")), call. = FALSE)
     y <- cols$y
     w <- cols$w
-    off <- cols$off %||% 0
-    lin <- if (is.null(solver)) function(b) xf_mult(x, b) else solver$lin
-    ## (with another solver, whose steps read the working columns many
-    ## times, they are a table remotely: `materialize`)
-    rows <- list(lin = lin, wls = if (is.null(solver)) xf_glm_wls_design(x, tol) else solver$wls,
-                 y = y, W = w, off = off, C = 0, materialize = !is.null(solver))
-    np <- if (is.null(solver)) p else solver$np
-    ## starting values, on the rows
-    eta0 <- col_compute(if (!is.null(start)) xf_mult(x, start) + off
-                        else cf$linkfun(cf$mustart(y, w, cols$n, cols$cbind)), table = FALSE)
-    mu0 <- col_compute(cf$linkinv(eta0), table = FALSE)
-    ## (valid() is never NA)
-    v0 <- cf$valid(eta0, mu0)
-    s0 <- unname(col_sums(cf$dev(y, mu0, w), if (is.null(v0)) 0 * y else !v0))
-    if (isTRUE(is.na(s0[2L]) || s0[2L] > 0))
-        stop("cannot find valid starting values: please specify some", call. = FALSE)
-    devold <- s0[1L]
-
-    pt <- if (p > 0L && is.null(solver) && !isFALSE(compress))
+    pt <- if (p > 0L && !isFALSE(compress))
         xf_patterns(x, y, if (isTRUE(cols$weighted)) w, compress, keys = cols$off, fit = "glm")
-    units <- rows
+    res <- NULL
     if (!is.null(pt)) {
         W <- pt$w %||% rep(1, length(pt$z))
-        xp <- pt$x
         C <- if (is.null(cf$sat)) pt$within else sum(w * cf$sat(y)) - sum(W * cf$sat(pt$z))
-        if (is.finite(C)) {
-            units <- list(lin = function(b) xf_mult(xp, b), wls = xf_glm_wls_design(xp, tol), y = pt$z, W = W,
-                          off = if (is.null(pt$keys)) 0 else pt$keys[, 1L], C = C)
-        } else {
-            pt <- NULL
-        }
+        u <- xf_glm_units(pt$x, pt$z, W, if (!is.null(pt$keys)) pt$keys[, 1L], tol, C)
+        ## (NULL: the starting values of the patterns are not valid, as the
+        ## mean of responses that are; the fit is then on the rows)
+        if (is.finite(C)) res <- xf_irls(u, cf, control, ck$n, start)
     }
-    B <- xf_glm_units(units, cf, k, first = if (!is.null(pt)) c(rows, list(eta = eta0, mu = mu0)),
-                     eta = eta0, mu = mu0)
-    if (np == 0L) {
-        res <- list(coef = numeric(0), fit = list(rank = 0L, pivot = integer(0), R = matrix(0, 0, 0)),
-                    iter = 0L, conv = TRUE, boundary = TRUE, dev = devold)
-    } else {
-        res <- xf_glm_loop(B, k, control, ck$n, devold, start)
+    compressed <- !is.null(res)
+    if (!compressed) {
+        u <- xf_glm_units(x, y, w, cols$off, tol, n = cols$n, cbind = cols$cbind)
+        res <- xf_irls(u, cf, control, ck$n, start)
+        if (is.null(res)) stop(xf_start_msg, call. = FALSE)
     }
-    ## the summaries, on the rows
-    beta <- res$coef
-    beta[is.na(beta)] <- 0
-    old <- B$state$wls_beta
-    fin <- xf_glm_final(if (np == 0L) NULL else lin, cols, cf, k, ck, beta, old, eta0, res$dev, intercept)
-    if (!is.null(cols$off) && intercept && np > 0L)
-        fin$nulldev <- xf_glm_null_refit(cols, cf, k, control, ck$n, fin$mu)
-    nobs <- ck$nz
-    if (nobs < .Machine$integer.max) nobs <- as.integer(nobs)
-    rank <- res$fit$rank
-    out <- list(coefficients = if (is.null(solver)) stats::setNames(res$coef, colnames(x)) else res$coef,
-                rank = rank, pivot = res$fit$pivot,
-                R = res$fit$R, tol = tol, deviance = res$dev, null.deviance = fin$nulldev,
-                aic = xf_glm_aic(k, ck, res$dev, fin$ll) + 2 * rank, iter = res$iter, converged = res$conv,
-                boundary = res$boundary, df.residual = nobs - rank, df.null = nobs - as.integer(intercept),
-                nobs = nobs, rows = ck$n, pearson = fin$pearson, zero_weights = fin$zero, family = family,
-                intercept = intercept, compressed = !is.null(pt), patterns = if (is.null(pt)) ck$n else length(units$W),
-                control = control, spec = xf_spec(x),
-                method = if (!is.null(pt)) "patterns" else if (inherits(x, "xtx_remote")) "SQL iterations",
-                data = list(design = x, y = y, weights = w, offset = cols$off))
-    ## (the last weighted least squares step of another solver)
-    if (!is.null(solver)) out$solver_fit <- res$fit
+    ## the linear predictor and the fitted means of the rows
+    rows <- res
+    if (compressed) {
+        eta <- xf_mult(x, res$theta)
+        if (!is.null(cols$off)) eta <- eta + cols$off
+        rows <- list(eta = eta, mu = col_compute(cf$linkinv(eta), table = FALSE))
+    }
+    coef <- res$theta
+    coef[res$fit$aliased] <- NA
+    out <- c(list(coefficients = stats::setNames(coef, colnames(x)), pivot = res$fit$pivot, R = res$fit$R, tol = tol),
+             xf_glm_result(res, u, rows, cols, family, cf, ck, control, intercept),
+             list(compressed = compressed, patterns = if (compressed) length(u$W) else ck$n, spec = xf_spec(x),
+                  method = if (compressed) "patterns" else if (inherits(x, "xtx_remote")) "SQL iterations",
+                  data = list(design = x, y = y, weights = w, offset = cols$off)))
     class(out) <- "xtx_glm"
     out
 }
 
-## Weighted least squares of z on a design (rows or patterns) with squared
-## IRLS weights w2 (0 for rows left out): the least squares core of
-## lm_xtx() (xf_wls(): qr() of the scaled design, lm()'s pivoting), at
-## glm.fit()'s tolerance, as glm.fit()'s Cdqrls.
-xf_glm_wls_design <- function(x, tol) {
-    force(x)
-    function(w2, z) {
-        f <- xf_wls(x, z, w2, tol, FALSE, sums = FALSE)
-        b <- f$coefficients
-        b[is.na(b)] <- 0
-        list(coefficients = unname(b), rank = f$rank, pivot = f$pivot, R = unname(f$R))
+## The units of a design for the loop, its rows or its patterns: the
+## response `y`, the prior weights `W`, the offset `off` (NULL for none),
+## `C`, the part of the deviance of the rows that the units leave out, and,
+## for the starting values of a binomial family, the trials `n` and whether
+## the response had two columns (patterns: their weights are their trials).
+## The steps are those of xf_wls() (qr() of the scaled design, lm()'s
+## pivoting) at tolerance `tol`.
+xf_glm_units <- function(x, y, W, off, tol, C = 0, n = W, cbind = FALSE) {
+    p <- ncol(x)
+    list(y = y, W = W, off = off %||% 0, C = C, n = n, cbind = cbind, np = p,
+         lin = function(theta) xf_mult(x, theta),
+         wls = function(w2, z) {
+             f <- xf_wls(x, z, w2, tol, FALSE, sums = FALSE)
+             aliased <- !(seq_len(p) %in% f$pivot[seq_len(f$rank)])
+             theta <- unname(f$coefficients)
+             theta[aliased] <- 0
+             list(theta = theta, rank = f$rank, aliased = aliased, pivot = f$pivot, R = unname(f$R))
+         })
+}
+
+## Iteratively reweighted least squares, the loop of glm.fit(): its step
+## halving, convergence rule and warnings.
+##
+## `u`: the units of the fit, a list with the columns `y` (response), `W`
+## (prior weights) and `off` (offset, or 0), the constant `C` added to
+## their deviance, `n` and `cbind` (the trials of a binomial response and
+## whether it had two columns, for the starting values), `np` (the number
+## of parameters), and the two operations that differ between models:
+## lin(theta), the linear predictor at parameters theta, without the
+## offset, and wls(w2, z), the weighted least squares fit of the working
+## responses z with working weights w2: list(theta (the parameters, zero
+## where aliased), rank, aliased, ...). `table`: remotely, keep the working
+## columns in a table (for steps that read them many times).
+## `cf`: the family on columns. `nobs`: the number of rows. `start`:
+## starting parameters, or NULL; `eta`: a starting linear predictor, or
+## NULL (then that of `start`, or of the family's starting means).
+##
+## The loop holds few columns at a time (those of one state, and the
+## working columns only during the step): garbage collection is a third of
+## the time of a fit in memory, and what stays reachable makes it slower.
+##
+## Returns NULL when the starting values are not valid, else a list:
+## `theta` (the parameters), `fit` (the last weighted least squares fit),
+## `iter`, `conv`, `boundary`, and `eta`, `mu` and `dev` at theta.
+xf_irls <- function(u, cf, control, nobs, start = NULL, eta = NULL) {
+    offset <- function(eta) if (identical(u$off, 0)) eta else eta + u$off
+    ## the fitted means and the deviance at a linear predictor; `valid`: no
+    ## value that the family or the link refuse; `ok`: also a finite
+    ## deviance; `extreme`: means numerically at the boundary (the sums count
+    ## rows: valid() and boundary() are never NA)
+    at <- function(eta) {
+        mu <- col_compute(cf$linkinv(eta), table = FALSE)
+        v <- cf$valid(eta, mu)
+        bd <- if (!is.null(cf$boundary)) cf$boundary(mu)
+        s <- unname(col_sums(cf$dev(u$y, mu, u$W), if (is.null(v)) 0 else !v, if (is.null(bd)) 0 else bd))
+        dev <- s[1L] + u$C
+        list(eta = eta, mu = mu, dev = dev, valid = isTRUE(s[2L] == 0), ok = is.finite(dev) && isTRUE(s[2L] == 0),
+             extreme = isTRUE(s[3L] > 0))
     }
-}
-
-## The same for an intercept alone (the null model): w2 and z sums.
-xf_glm_wls_mean <- function(w2, z) {
-    s <- unname(col_sums(w2, w2 * z))
-    if (!all(is.finite(s))) return(list(coefficients = NaN, rank = 0L, pivot = 1L, R = matrix(0, 1L, 1L)))
-    list(coefficients = if (s[1L] > 0) s[2L] / s[1L] else 0, rank = if (s[1L] > 0) 1L else 0L,
-         pivot = 1L, R = matrix(sqrt(s[1L]), 1L, 1L))
-}
-
-## The working weights and responses of IRLS at (eta, mu), with glm.fit()'s
-## checks; NULL when no observation is informative.
-xf_glm_working_memory <- function(u, eta, mu, cf) {
-    W <- u$W
-    v <- cf$variance(mu)
-    me <- cf$mu_eta(eta, mu)
-    ## (in memory one pass in C)
-    r <- xf_c_irls_working(W, eta, mu, u$y, u$off, v, me, table = isTRUE(u$materialize))
-    xf_glm_working_checks(r[[3L]], r[[1L]], r[[2L]])
-}
-
-## The checks of xf_glm_working_memory() from its counts s.
-xf_glm_working_checks <- function(s, w2, z) {
-    if (isTRUE(is.na(s[1L]) || s[1L] > 0)) stop("NAs in V(mu)", call. = FALSE)
-    if (isTRUE(s[2L] > 0)) stop("0s in V(mu)", call. = FALSE)
-    if (isTRUE(is.na(s[3L]) || s[3L] > 0)) stop("NAs in d(mu)/d(eta)", call. = FALSE)
-    if (!isTRUE(s[4L] > 0)) return(NULL)
-    list(w2 = w2, z = z, finite = isTRUE(s[5L] == 0))
-}
-
-## The backend of the loop on units (see xf_glm_loop()): `first`, the rows
-## and their starting values, for the first iteration of a fit on
-## patterns; otherwise the units start at (eta, mu).
-xf_glm_units <- function(u, cf, k, first = NULL, eta = NULL, mu = NULL) {
-    st <- new.env(parent = emptyenv())
-    st$first <- first
-    st$eta <- eta
-    st$mu <- mu
-    list(
-        state = st,
-        wls = function() {
-            if (!is.null(st$first)) {
-                f <- st$first
-                st$first <- NULL
-                wk <- xf_glm_working_memory(f, f$eta, f$mu, cf)
-                if (is.null(wk)) return(NULL)
-                st$wls_beta <- NULL
-                if (!wk$finite) return(list(coefficients = NaN, rank = 0L))
-                return(f$wls(wk$w2, wk$z))
-            }
-            wk <- xf_glm_working_memory(u, st$eta, st$mu, cf)
-            if (is.null(wk)) return(NULL)
-            st$wls_beta <- st$beta
-            if (!wk$finite) return(list(coefficients = NaN, rank = 0L))
-            u$wls(wk$w2, wk$z)
-        },
-        eval = function(beta) {
-            eta <- u$lin(beta)
-            ## (no pass to add a zero offset)
-            if (!identical(u$off, 0)) eta <- eta + u$off
-            mu <- col_compute(cf$linkinv(eta), table = FALSE)
-            v <- cf$valid(eta, mu)
-            ## (valid() and boundary() are never NA: the sums count rows)
-            bd <- if (!is.null(cf$boundary)) cf$boundary(mu)
-            s <- unname(col_sums(cf$dev(u$y, mu, u$W), if (is.null(v)) 0 * mu else !v, if (is.null(bd)) 0 * mu else bd))
-            st$eta <- eta
-            st$mu <- mu
-            st$beta <- beta
-            st$extreme <- s[3L]
-            list(dev = s[1L] + u$C, valid = isTRUE(s[2L] == 0))
-        },
-        extreme = function() isTRUE(st$extreme > 0))
-}
-
-## The IRLS loop of glm.fit(), on a backend: wls() (the weighted least
-## squares fit at the current eta, or NULL when no observation is
-## informative), eval(beta) (move to beta: list(dev, valid)) and extreme()
-## (fitted values numerically at the boundary, for the warnings).
-xf_glm_loop <- function(B, k, control, nobs, devold, coefold = NULL) {
+    move <- function(theta) at(offset(u$lin(theta)))
+    if (u$np == 0L) {
+        cur <- at(0 * u$y + u$off)
+        if (!cur$valid) return(NULL)
+        return(c(cur, list(theta = numeric(0), iter = 0L, conv = TRUE, boundary = TRUE,
+                           fit = list(rank = 0L, aliased = logical(0), pivot = integer(0), R = matrix(0, 0, 0)))))
+    }
+    if (is.null(eta))
+        eta <- if (is.null(start)) cf$linkfun(cf$mustart(u$y, u$W, u$n, u$cbind)) else offset(u$lin(start))
+    cur <- at(col_compute(eta, table = FALSE))
+    eta <- NULL
+    if (!cur$valid) return(NULL)
+    theta <- start
+    fit <- NULL
     conv <- boundary <- FALSE
-    coef <- fit <- NULL
-    dev <- devold
-    maxit <- control$maxit
-    iter <- 0L
-    for (iter in seq_len(maxit)) {
-        f <- B$wls()
-        if (is.null(f)) {
+    for (iter in seq_len(control$maxit)) {
+        wk <- xf_irls_working(u, cur, cf)
+        if (is.null(wk)) {
             warning(gettextf("no observations informative at iteration %d", iter), call. = FALSE)
             break
         }
-        fit <- f
-        if (any(!is.finite(f$coefficients))) {
+        f <- if (wk$finite) u$wls(wk$w2, wk$z)
+        wk <- NULL
+        if (is.null(f) || any(!is.finite(f$theta))) {
             warning(gettextf("non-finite coefficients at iteration %d", iter), call. = FALSE)
             break
         }
         if (nobs < f$rank)
             stop(sprintf(ngettext(nobs, "X matrix has rank %d, but only %d observation",
-                                  "X matrix has rank %d, but only %d observations"), f$rank, nobs),
-                 call. = FALSE)
-        start <- f$coefficients
-        ev <- B$eval(start)
-        dev <- ev$dev
-        if (control$trace) cat("Deviance = ", dev, " Iterations - ", iter, "\n", sep = "")
-        boundary <- FALSE
-        if (!is.finite(dev)) {
-            if (is.null(coefold))
+                                  "X matrix has rank %d, but only %d observations"), f$rank, nobs), call. = FALSE)
+        ## (the fit of the last iteration is released before the next state
+        ## is computed)
+        fit <- f
+        f <- NULL
+        new <- fit$theta
+        nxt <- move(new)
+        if (control$trace) cat("Deviance = ", nxt$dev, " Iterations - ", iter, "\n", sep = "")
+        ## step halving, towards the parameters of the last iteration
+        boundary <- !nxt$ok
+        if (boundary) {
+            if (is.null(theta))
                 stop("no valid set of coefficients has been found: please supply starting values", call. = FALSE)
-            warning("step size truncated due to divergence", call. = FALSE)
-            ii <- 1
-            while (!is.finite(dev)) {
-                if (ii > maxit) stop("inner loop 1; cannot correct step size", call. = FALSE)
-                ii <- ii + 1
-                start <- (start + coefold) / 2
-                ev <- B$eval(start)
-                dev <- ev$dev
+            warning(if (is.finite(nxt$dev)) "step size truncated: out of bounds"
+                    else "step size truncated due to divergence", call. = FALSE)
+            for (ii in seq_len(control$maxit)) {
+                new <- (new + theta) / 2
+                nxt <- move(new)
+                if (nxt$ok) break
             }
-            boundary <- TRUE
-            if (control$trace) cat("Step halved: new deviance = ", dev, "\n", sep = "")
+            if (!nxt$ok) stop("cannot correct step size", call. = FALSE)
+            if (control$trace) cat("Step halved: new deviance = ", nxt$dev, "\n", sep = "")
         }
-        if (!ev$valid) {
-            if (is.null(coefold))
-                stop("no valid set of coefficients has been found: please supply starting values", call. = FALSE)
-            warning("step size truncated: out of bounds", call. = FALSE)
-            ii <- 1
-            while (!ev$valid) {
-                if (ii > maxit) stop("inner loop 2; cannot correct step size", call. = FALSE)
-                ii <- ii + 1
-                start <- (start + coefold) / 2
-                ev <- B$eval(start)
-            }
-            boundary <- TRUE
-            dev <- ev$dev
-            if (control$trace) cat("Step halved: new deviance = ", dev, "\n", sep = "")
-        }
-        if (abs(dev - devold) / (0.1 + abs(dev)) < control$epsilon) {
-            conv <- TRUE
-            coef <- start
-            break
-        }
-        devold <- dev
-        coef <- coefold <- start
+        conv <- abs(nxt$dev - cur$dev) / (0.1 + abs(nxt$dev)) < control$epsilon
+        theta <- new
+        cur <- nxt
+        if (conv) break
     }
-    if (is.null(coef)) stop("The fit failed: no valid coefficients were found.", call. = FALSE)
+    if (is.null(fit)) stop("The fit failed: no valid coefficients were found.", call. = FALSE)
     if (!conv) warning("glm.fit: algorithm did not converge", call. = FALSE)
     if (boundary) warning("glm.fit: algorithm stopped at boundary value", call. = FALSE)
-    if (k$family == "binomial" && B$extreme())
-        warning("glm.fit: fitted probabilities numerically 0 or 1 occurred", call. = FALSE)
-    if (k$family == "poisson" && B$extreme())
-        warning("glm.fit: fitted rates numerically 0 occurred", call. = FALSE)
-    p <- length(coef)
-    if (!is.null(fit$aliased)) {
-        coef[fit$aliased] <- NA
-    } else if (fit$rank < p) {
-        coef[fit$pivot[seq.int(fit$rank + 1L, p)]] <- NA
-    }
-    list(coef = coef, fit = fit, iter = iter, conv = conv, boundary = boundary, dev = dev)
+    if (cur$extreme)
+        warning(if (cf$family == "binomial") "glm.fit: fitted probabilities numerically 0 or 1 occurred"
+                else "glm.fit: fitted rates numerically 0 occurred", call. = FALSE)
+    c(cur, list(theta = theta, fit = fit, iter = iter, conv = conv, boundary = boundary))
 }
 
-## The summaries of a fit, on the rows: Pearson sum for the dispersion
-## (working weights of the last weighted least squares step, at `old`, or
-## at the starting values eta0 when that step was the first; working
-## residuals at beta), the null deviance (without the refit), the sum of
-## weighted log densities of the AIC, and the fitted means. `lin`: the
-## linear predictor at parameters (see xf_glm_fit()), NULL without any.
-xf_glm_final <- function(lin, cols, cf, k, ck, beta, old, eta0, dev, intercept) {
+## The working weights and responses of the units `u` at a state `s` of the
+## loop (eta, mu), with glm.fit()'s checks: list(w2, z, finite); NULL when
+## no observation is informative. (kernels.R: in memory one pass in C.)
+xf_irls_working <- function(u, s, cf) {
+    r <- xf_c_irls_working(u$W, s$eta, s$mu, u$y, u$off, cf$variance(s$mu), cf$mu_eta(s$eta, s$mu),
+                           table = isTRUE(u$table))
+    n <- r[[3L]]
+    if (isTRUE(is.na(n[1L]) || n[1L] > 0)) stop("NAs in V(mu)", call. = FALSE)
+    if (isTRUE(n[2L] > 0)) stop("0s in V(mu)", call. = FALSE)
+    if (isTRUE(is.na(n[3L]) || n[3L] > 0)) stop("NAs in d(mu)/d(eta)", call. = FALSE)
+    if (!isTRUE(n[4L] > 0)) return(NULL)
+    list(w2 = r[[1L]], z = r[[2L]], finite = isTRUE(n[5L] == 0))
+}
+
+## The fields of a fit that every GLM shares, from the result `res` of the
+## loop on units `u`: the deviances, AIC and degrees of freedom, and the
+## sums of the dispersion. `rows`: the linear predictor `eta` and the fitted
+## means `mu` of the rows (those of `res` unless the units are patterns).
+xf_glm_result <- function(res, u, rows, cols, family, cf, ck, control, intercept) {
+    rank <- res$fit$rank
+    fin <- xf_glm_final(cols, cf, ck, rows$eta, rows$mu, res$dev, intercept)
+    if (!is.null(cols$off) && intercept && u$np > 0L) fin$nulldev <- xf_glm_null(u, cf, control, ck$n, res$mu)
+    nobs <- ck$nz
+    if (nobs < .Machine$integer.max) nobs <- as.integer(nobs)
+    list(rank = rank, deviance = res$dev, null.deviance = fin$nulldev,
+         aic = xf_glm_aic(cf, ck, res$dev, fin$ll) + 2 * rank, iter = res$iter, converged = res$conv,
+         boundary = res$boundary, df.residual = nobs - rank, df.null = nobs - as.integer(intercept),
+         nobs = nobs, rows = ck$n, pearson = fin$pearson, zero_weights = fin$zero, family = family,
+         intercept = intercept, control = control)
+}
+
+## The sums over the rows of a fit, at its linear predictor eta and fitted
+## means mu: the Pearson statistic of the dispersion (over the rows with a
+## weight, where d mu / d eta is not zero; `zero`: whether some rows are left
+## out), the null deviance (without the refit) and the sum of weighted log
+## densities of the AIC.
+xf_glm_final <- function(cols, cf, ck, eta, mu, dev, intercept) {
     y <- cols$y
     w <- cols$w
-    off <- cols$off %||% 0
-    if (is.null(lin)) {
-        eta <- 0 * y + off
-        eta_old <- eta
-    } else if (is.null(old)) {
-        ## (remotely the product binds on the frame of eta0 when the two are
-        ## frozen together below)
-        eta <- lin(beta) + off
-        eta_old <- eta0
-    } else {
-        P <- lin(cbind(beta, old))
-        eta <- P[, 1L] + off
-        eta_old <- P[, 2L] + off
-    }
-    ## (computed together: columns of one frame)
-    mm <- xf_compute_all(cf$linkinv(eta), cf$linkinv(eta_old))
-    mu <- mm[[1L]]
-    mu0 <- mm[[2L]]
-    me <- cf$mu_eta(eta, mu)
-    me0 <- cf$mu_eta(eta_old, mu0)
-    good0 <- (w > 0) & (me0 != 0)
-    w0 <- col_ifelse(good0, w * me0 * me0 / cf$variance(mu0), 0)
-    r <- (y - mu) / me
-    wtd <- if (intercept) ck$swy / ck$sw else cf$linkinv(0 * y + off)
+    good <- (w > 0) & (cf$mu_eta(eta, mu) != 0)
+    wtd <- if (intercept) ck$swy / ck$sw else cf$linkinv(0 * y + (cols$off %||% 0))
     ## (the weighted log densities of binomial, poisson and Gamma; zero for
     ## the others)
-    ll <- cf$loglik(y, mu, w, m = if (k$aic == "binomial" && ck$maxn > 0) cols$n else w, disp = dev / ck$sw)
-    s <- unname(col_sums(col_ifelse(good0, w0 * r * r, 0), !xf_true(good0), cf$dev(y, wtd, w), ll))
-    list(pearson = s[1L], zero = isTRUE(s[2L] > 0), nulldev = s[3L], ll = s[4L], mu = mu)
+    ll <- cf$loglik(y, mu, w, m = if (cf$aic == "binomial" && ck$maxn > 0) cols$n else w, disp = dev / ck$sw)
+    s <- unname(col_sums(col_ifelse(good, w * (y - mu)^2 / cf$variance(mu), 0), !xf_true(good),
+                         cf$dev(y, wtd, w), ll))
+    list(pearson = s[1L], zero = isTRUE(s[2L] > 0), nulldev = s[3L], ll = s[4L])
 }
 
 ## The AIC of glm.fit() (without 2 * rank) from sums over rows: `ll` is the
 ## sum of weighted log densities for binomial, poisson and Gamma.
-xf_glm_aic <- function(k, ck, dev, ll) {
-    switch(k$aic,
+xf_glm_aic <- function(cf, ck, dev, ll) {
+    switch(cf$aic,
            gaussian = {
                nobs <- ck$n
                if (ck$nzero > 0) Inf else nobs * (log(dev / nobs * 2 * pi) + 1) + 2 - ck$slw
@@ -625,16 +548,18 @@ xf_glm_aic <- function(k, ck, dev, ll) {
 }
 
 ## The null deviance of a fit with an offset and an intercept, refitted as
-## glm() does: intercept only, starting from the fitted means of the model.
-xf_glm_null_refit <- function(cols, cf, k, control, nobs, mu) {
-    u <- list(lin = function(b) b[1L], wls = xf_glm_wls_mean, y = cols$y, W = cols$w, off = cols$off, C = 0)
-    eta <- cf$linkfun(mu)
-    mu1 <- cf$linkinv(eta)
-    v <- cf$valid(eta, mu1)
-    s <- unname(col_sums(cf$dev(cols$y, mu1, cols$w), if (is.null(v)) 0 * mu1 else !v))
-    if (isTRUE(is.na(s[2L]) || s[2L] > 0)) stop("cannot find valid starting values: please specify some", call. = FALSE)
-    B <- xf_glm_units(u, cf, k, eta = eta, mu = mu1)
-    res <- xf_glm_loop(B, k, control, nobs, s[1L])
+## glm() does: the intercept alone on the units `u` of the fit (its rows or
+## patterns), starting from its fitted means `mu`.
+xf_glm_null <- function(u, cf, control, nobs, mu) {
+    u$np <- 1L
+    u$lin <- function(theta) theta
+    u$wls <- function(w2, z) {
+        s <- unname(col_sums(w2, w2 * z))
+        if (!all(is.finite(s))) return(NULL)
+        list(theta = if (s[1L] > 0) s[2L] / s[1L] else 0, rank = as.integer(s[1L] > 0))
+    }
+    res <- xf_irls(u, cf, control, nobs, eta = cf$linkfun(mu))
+    if (is.null(res)) stop(xf_start_msg, call. = FALSE)
     if (!res$conv)
         warning("fitting to calculate the null deviance did not converge -- increase 'maxit'?", call. = FALSE)
     res$dev

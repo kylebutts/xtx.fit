@@ -89,18 +89,18 @@ and a response \code{y} (like \code{\link[stats:glm.fit]{stats::glm.fit()}}), or
 \emph{Remote data} below).
 }
 \details{
-\strong{Method.} The iterations are those of \code{\link[=glm.fit]{glm.fit()}}: the same starting
-values (from \code{family$initialize}, or \code{start}), the
-same weighted least squares problem at each iteration, solved with
-\link[xtx:design_qr]{qr()} on the scaled design (columns pivoted, and aliased
-columns detected, as in \code{glm.fit()}, with its tolerance
-\code{min(1e-7, epsilon / 1000)}), the same step halving when the deviance is
-not finite or the fitted values are invalid, the same convergence rule
-\verb{|dev - dev_old| / (|dev| + 0.1) < epsilon}, and the same warnings
+\strong{Method.} The iterations are those of \code{\link[=glm.fit]{glm.fit()}}: starting values
+from \code{family$initialize} or \code{start}, a weighted least squares problem at
+each iteration, solved with \link[xtx:design_qr]{qr()} on the scaled design
+(columns pivoted, and aliased columns detected, as in \code{glm.fit()}, with
+its tolerance \code{min(1e-7, epsilon / 1000)}), step halving when the
+deviance is not finite or the fitted values are invalid, the convergence
+rule \verb{|dev - dev_old| / (|dev| + 0.1) < epsilon}, and the same warnings
 (non-convergence, boundary, fitted probabilities numerically 0 or 1).
-Results agree with those of \code{glm()} up to floating point rounding: the
-number of iterations is the same, and the coefficients, covariance
-matrix, deviances and AIC agree to many more digits than \code{epsilon}.
+The fit reaches the optimum of \code{glm()}, with the same aliased
+coefficients and degrees of freedom. Both stop within \code{epsilon} of it,
+not at the same point: at the default \code{epsilon} coefficients agree to
+about \code{1e-4} standard errors, and to rounding as \code{epsilon} gets smaller.
 
 \strong{Compression.} Rows with the same design pattern and the same offset
 have the same fitted value. For every family that \code{glm_xtx()}
@@ -108,11 +108,11 @@ supports, the deviance has the form
 \code{w * (a(y) + y * h(mu) + k(mu))}, so at fixed coefficients a pattern
 contributes to each iteration only through the sum of its prior weights
 and its weighted mean response, and to the deviance through a constant
-that is computed once. The fit then runs on the patterns and gives the
-results of the fit on every row, with the same iterations (the first
-iteration, which starts from per-row values, runs on the rows). The AIC,
-the dispersion and the null deviance are computed from the rows. A fit
-with an offset is not compressed. \code{compress} works as in \code{\link[=lm_xtx]{lm_xtx()}}.
+that is computed once. The fit then runs on the patterns, from their
+starting values, and reaches the optimum of the fit on every row (it
+runs on the rows when the starting values of the patterns are not valid
+and those of the rows are). The AIC, the dispersion and the null deviance
+are computed from the rows. \code{compress} works as in \code{\link[=lm_xtx]{lm_xtx()}}.
 
 \strong{Families.} The families of \link[stats:family]{stats::family}: \code{binomial}, \code{poisson},
 \code{gaussian}, \code{Gamma}, \code{inverse.gaussian}, \code{quasibinomial}, \code{quasipoisson}
@@ -133,13 +133,13 @@ with the design run in the database. See the section
 
 \strong{Fixed effects.} A formula \code{y ~ x | fe1 + fe2} absorbs fixed effects
 (FE), as \code{\link[fixest:feglm]{fixest::feglm()}} and \code{\link[fixest:fepois]{fixest::fepois()}}: each FE is a variable
-or an interaction \code{a^b}. The iterations are those of \code{glm.fit()} (same
-starting values, step halving, deviance convergence rule and warnings),
-with the slopes and the FE values as parameters; the weighted least
-squares step of each iteration is the estimator of linear models with
-FE of \code{\link[=lm_xtx]{lm_xtx()}} (sums over rows, the largest FE eliminated exactly,
-the others solved densely or by conjugate gradients), so the dummies are
-never formed. The same code fits data in memory and remote data.
+or an interaction \code{a^b}. The iterations are the same (starting values,
+step halving, deviance convergence rule and warnings), with the slopes
+and the FE values as parameters; the weighted least squares step of each
+iteration is the estimator of linear models with FE of \code{\link[=lm_xtx]{lm_xtx()}} (sums
+over rows, the largest FE eliminated exactly, the others solved densely
+or by conjugate gradients), so the dummies are never formed. The same
+code fits data in memory and remote data.
 \itemize{
 \item Rows: rows with a missing value in the model, FE or cluster variables,
 or a zero weight, are dropped; then, iteratively, rows whose FE level

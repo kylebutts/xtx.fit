@@ -51,7 +51,7 @@ xf_glm_cf <- function(k) {
     ## greatest()/least() remotely, qpr8): eta is never NA or NaN where they
     ## are used. In the fit, eta = X beta + offset over the kept rows, with X,
     ## offset and the coefficients finite (checked: "NA/NaN/Inf in 'x'",
-    ## xf_glm_checks(), xf_glm_loop() stops at non-finite coefficients, a
+    ## xf_glm_checks(), xf_irls() stops at non-finite coefficients, a
     ## non-finite `start` is refused by xf_mult()); in fitted()
     ## and residuals() it is that of the fit's rows; predict() applies the
     ## inverse link only where eta is present (xf_glm_response()). On finite

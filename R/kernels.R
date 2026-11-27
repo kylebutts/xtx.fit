@@ -138,16 +138,6 @@ xf_p_groupcount <- function(group, n = NULL) {
     group_sums(col_const(group$codes, 1), group)[, 1L]
 }
 
-## Columns computed once, together (xf_freeze() of their xf_cbind(): one
-## frame remotely, so that they combine with each other): a list of the
-## columns. In memory, the columns themselves (no copy).
-xf_c_freeze_all <- function(..., table = FALSE) {
-    a <- list(...)
-    if (!any(vapply(a, xf_is_column, NA))) return(a)
-    m <- xf_freeze(do.call(xf_cbind, a), table = table)
-    lapply(seq_along(a), function(j) xf_col(m, j))
-}
-
 ## Sums and lookups built on the primitives of 'xtx'.
 
 ## The mean of a column (in memory as mean() computes it).

@@ -443,20 +443,29 @@ xf_fe_cluster <- function(est, cl, we) {
     est
 }
 
-## The fit: on the design with numeric variables centered when that is
-## exact (design_center()), else on the design.
+## The fit of a linear model with FE (xf_fe_core()), with the clustered
+## covariance when `cluster`.
 xf_fe_estimate <- function(x, cols, tol, cluster) {
     opts <- xf_fe_control()
-    run <- function(x, cols) {
+    xf_fe_centered(x, cols, opts$center, function(x, cols) {
         est <- xf_fe_core(x, cols, tol, opts)
         if (cluster) est <- xf_fe_cluster(est, cols$cl, est$we)
-        est
-    }
-    ## (columns carried over to the centered design)
-    ctr <- if (opts$center) design_center(x, cols) else NULL
+        list(est = est)
+    })$est
+}
+
+## A fit with FE on the design with numeric variables centered, when that
+## is an exact transform of the design (design_center(), with the columns
+## `cols` of the rows carried over to it), else on the design. run(x, cols)
+## fits a design and returns a list with `est`, a fit of xf_fe_core(), which
+## is mapped back to the design (xf_fe_uncenter(); when the aliased columns
+## do not allow it, the design itself is fitted).
+xf_fe_centered <- function(x, cols, center, run) {
+    ctr <- if (center) design_center(x, cols)
     if (!is.null(ctr)) {
-        est <- xf_fe_uncenter(run(ctr$x, ctr$cols), ctr)
-        if (!is.null(est)) return(est)
+        r <- run(ctr$x, ctr$cols)
+        r$est <- xf_fe_uncenter(r$est, ctr)
+        if (!is.null(r$est)) return(r)
     }
     run(x, cols)
 }

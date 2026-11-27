@@ -125,7 +125,6 @@ expect_identical(nf$xf_c_poisson_dev(y, mu, W), .Call(clf("xf_poisson_dev"), y, 
 expect_identical(unname(nf$xf_c_poisson_dev(nmd(y), mu, W)), nf$xf_c_poisson_dev(y, mu, W))
 expect_identical(nf$xf_c_binomial_ll(tr, yb, W, p), .Call(clf("xf_binomial_ll"), tr, yb, W, p))
 expect_identical(unname(nf$xf_c_binomial_ll(nmd(tr), yb, W, p)), nf$xf_c_binomial_ll(tr, yb, W, p))
-expect_identical(nf$xf_c_freeze_all(y, mu), list(y, mu))
 ## the fused primitives of the FE fits: kernel on plain doubles, generic
 ## code on named vectors (and on codes with attributes), same values
 gcodes <- Map(ns$xtx_c_codes, codes, G)
@@ -220,7 +219,5 @@ if (requireNamespace("duckdb", quietly = TRUE)) {
     for (k in 1:2) expect_identical(nf$xf_p_groupcount(rcodes[[k]]), nf$xf_p_groupcount(gcodes[[k]]))
     lr <- nf$xf_c_lookup_flags(fl, rcodes[[1L]])
     expect_identical(lapply(lr, function(v) as.logical(ns$xtx_p_collect(v))), lf)
-    fa <- nf$xf_c_freeze_all(rc("y") + 1, rc("mu"))
-    expect_equal(ns$xtx_p_collect(fa[[1L]] * fa[[2L]]), (y + 1) * mu, tolerance = 1e-14)
     test_con_done(con)
 }
