@@ -6,3 +6,4 @@
 ^\.rlib$
 ^.*\.tar\.gz$
 ^.*\.Rcheck$
+^\.kata\.toml$
