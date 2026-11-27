@@ -465,8 +465,8 @@ xf_predict <- function(object, newdata = NULL, na.action = stats::na.pass, dots 
     rw <- xf_predict_rows(object, newdata, na.action, dots, what)
     D <- rw$D
     no_data <- is.null(newdata)
-    ## (remotely the products below are pending: each binds at its first
-    ## use, on the frame of the columns it is used with)
+    ## (remotely the products below are lazy: each is computed by the
+    ## queries that read it, with the columns it is used with)
     fit <- xf_linpred(object, D)
     xb <- fit
     if (!is.null(rw$off)) fit <- fit + rw$off

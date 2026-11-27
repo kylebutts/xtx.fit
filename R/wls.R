@@ -63,8 +63,8 @@ design_wls <- function(x, z, w = NULL, tol = 1e-07, intercept = TRUE, sums = TRU
     names(coef) <- cn
     ## (the weighted least squares steps of a GLM need only the solution)
     if (!sums) return(list(coefficients = coef, rank = q$rank, pivot = q$pivot, R = q$R, tol = tol))
-    ## (remotely pending: its view is made only if xf_c_ls_sums() reads it,
-    ## on the frame of z and w)
+    ## (remotely lazy: computed only if xf_c_ls_sums() reads it, with z
+    ## and w)
     f <- xf_mult(x, beta)
     ww <- if (is.null(w)) 1 else w
     ## w v^2, 0 for rows with zero weight (whose squares can overflow)
