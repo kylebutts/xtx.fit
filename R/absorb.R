@@ -568,7 +568,7 @@ xf_fe_resid <- function(x, z, w, codes, xcols, b, fe, resp, sums) {
 ## `fe_dof_exact` (xf_fe_dof()), `df.residual`, `nobs`, `tss` (of z around
 ## its weighted mean), `tss_within` (after the FE), `info` (solver details),
 ## `we` (the weighted residuals) and `absorb` (the operator).
-xf_fe_core <- function(x, cols, tol, opts, warm = NULL, resid_final = TRUE) {
+xf_fe_core <- function(x, cols, tol, opts, warm = NULL, resid_final = TRUE, fe_read = TRUE) {
     ## (the FE: codes, or keys when the largest FE stays in the database)
     nofe <- !length(cols$codes) && !length(cols$keys)
     xcols <- xf_xcols(x, !nofe)
@@ -634,9 +634,12 @@ xf_fe_core <- function(x, cols, tol, opts, warm = NULL, resid_final = TRUE) {
             nullspace[kp, ] <- -backsolve(pc$R, backsolve(pc$R, mo$M[kp, al, drop = FALSE], transpose = TRUE))
     }
     dof <- xf_fe_dof(A$G, pj$info)
-    ## (the largest FE of the operator in the database: its values, and the
-    ## levels, are read now)
-    vals <- if (!is.null(A$values)) A$values(rf$b, rf$fe) else list(fe = rf$fe)
+    ## (an operator in the database gives the values as tables: read now,
+    ## with the levels, unless they are to stay there: `fe_read`, and
+    ## xf_fe_values())
+    vals <- if (is.null(A$tables)) list(fe = rf$fe)
+            else if (fe_read) xf_fe_values(A$tables(rf$b, rf$fe))
+            else list(fe = A$tables(rf$b, rf$fe))
     out <- list(b = b, kp = kp, xcols = xcols, bread = bread, rss = rf$r$rss, fe = vals$fe, levels = vals$levels,
                 rank = length(kp), G = A$G, fe_dof = dof$fe_dof, fe_dof_exact = dof$fe_dof_exact,
                 df.residual = n - length(kp) - dof$fe_dof, nobs = n, tss = mo$tss, yty = mo$M[[px + 1L, px + 1L]],
@@ -826,7 +829,7 @@ xf_fe_uncenter <- function(est, center) {
     ## X~ b~ = X b + (t0'b~) 1: the constant goes to the first FE
     if (length(icol) && length(est$fe)) {
         const <- sum(Tm[icol, xc] * bt)
-        if (is.numeric(est$fe[[1L]])) est$fe[[1L]] <- est$fe[[1L]] + const else est$absorb$shift(1L, const)
+        est$fe[[1L]] <- if (is.numeric(est$fe[[1L]])) est$fe[[1L]] + const else xf_fe_table_shift(est$fe[[1L]], const)
     }
     est
 }

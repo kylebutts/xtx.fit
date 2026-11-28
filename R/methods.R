@@ -285,10 +285,14 @@ xf_eta <- function(object, x, keys = NULL) {
     }
     eta <- if (ncol(x) == 0L) col_const(x, 0) else xf_mult(x, beta)
     if (is.null(object$fixef)) return(eta)
-    if (any(vapply(object$fixef, inherits, NA, "xtx_fe_table")))
-        stop("The values of a fixed effect of this fit stayed in the database (more levels than the option ",
-             "`xtx.fe_levels_max`): fitted values, residuals and predictions are not available for it yet.", call. = FALSE)
-    xf_c_fe_add(eta, object$fixef, keys)
+    ## (values that stayed in the database, beyond xtx.fe_levels_max levels:
+    ## looked up there, at the rows' levels)
+    db <- vapply(object$fixef, inherits, NA, "xtx_fe_table")
+    if (any(db) && !inherits(x, "xtx_remote"))
+        stop("The values of a fixed effect of this fit are in the database (more levels than the option ",
+             "`xtx.fe_levels_max`): predictions need remote data on the same connection.", call. = FALSE)
+    for (k in which(db)) eta <- eta + xf_fe_lookup(x, object$fe_vars[[k]], object$fixef[[k]])
+    xf_c_fe_add(eta, object$fixef[!db], keys[!db])
 }
 
 ## The rows a method works on, with their linear predictor: those of the
@@ -385,6 +389,8 @@ xf_new_offset <- function(object, newdata, D) {
 ## against the levels of the fit (NA for levels not in the fit).
 xf_fe_new_keys <- function(object, Dn, newdata) {
     lapply(seq_along(object$fe_vars), function(j) {
+        ## (values in the database are looked up by the rows' keys: xf_eta())
+        if (inherits(object$fixef[[j]], "xtx_fe_table")) return(NULL)
         vars <- object$fe_vars[[j]]
         ## (in memory the values of newdata; remotely its columns)
         key <- if (is.data.frame(newdata)) tryCatch(newdata[vars], error = function(e) NULL) else vars

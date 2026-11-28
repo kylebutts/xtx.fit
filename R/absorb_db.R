@@ -33,8 +33,12 @@
 ##
 ## R memory grows with the coefficients, the levels of the other FE and the
 ## entries of the reduced system; not with the rows, nor with the levels of
-## the largest FE (whose values are read at the end only when they are at
-## most getOption("xtx.fe_levels_max", 5e6); beyond, they stay a table).
+## the largest FE. The values of the FE are tables (xf_fe_table()): read at
+## the end when an FE has at most getOption("xtx.fe_levels_max", 5e6)
+## levels, else left there, where the methods look them up (xf_fe_lookup()).
+## A GLM (xf_fe_units_db(), fe_glm.R) keeps them there during its
+## iterations: the linear predictor looks them up, and step halving
+## averages the tables.
 
 ## The scalar SQL expression of a key (xtx::design_key(): one SQL column
 ## per variable): the column itself, or one sort key for several variables,
@@ -70,10 +74,8 @@ xf_db_tables <- function(con, owner) {
 ##                  their scores, at the coefficients of the last residual
 ##                  pass (cl: the key of the clusters): list(meat, G,
 ##                  nested)
-##   values(b, fe)  the FE values of every FE, with their levels: list(fe,
-##                  levels), in the order of `keys`
-##   shift(k, c)    add a constant to the values of FE k, when they stayed
-##                  in the database
+##   tables(b, fe)  the FE values of every FE, as tables in the database
+##                  (xf_fe_table()), in the order of `keys`
 xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
     px <- length(xcols)
     xi <- seq_len(px)
@@ -130,7 +132,7 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         off <- off + nrow(l)
         tb <- tmp(sprintf("lev%d", k))
         DBI::dbWriteTable(con, tb, data.frame(key = l$key, idx = l$idx), temporary = TRUE)
-        lev[[k]] <- list(idx = l$idx, n = as.double(l$n), labels = l[parts[[k]]], table = tb,
+        lev[[k]] <- list(key = l$key, idx = l$idx, n = as.double(l$n), labels = l[parts[[k]]], table = tb,
                          B = as.matrix(l[sprintf("b_%s", cn)]))
     }
     m <- off
@@ -264,18 +266,18 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         rs <- sc[resp]
         if (m > 0L) {
             DBI::dbWriteTable(con, fo, data.frame(idx = seq_len(m), val = fe), temporary = TRUE, overwrite = TRUE)
-            ex("CREATE OR REPLACE TEMPORARY TABLE %s AS SELECT l.big, (l.%s - (%s) - COALESCE(t.v, 0)) / l.n AS a FROM %s AS l LEFT JOIN (SELECT c.big, SUM(c.n * f.val) AS v FROM %s AS c JOIN %s AS f USING (idx) GROUP BY 1) AS t USING (big)",
+            ex("CREATE OR REPLACE TEMPORARY TABLE %s AS SELECT l.big AS key, (l.%s - (%s) - COALESCE(t.v, 0)) / l.n AS val FROM %s AS l LEFT JOIN (SELECT c.big, SUM(c.n * f.val) AS v FROM %s AS c JOIN %s AS f USING (idx) GROUP BY 1) AS t USING (big)",
                fe1, rs, lin(b, "l.s_"), lv, ct, fo)
         } else {
-            ex("CREATE OR REPLACE TEMPORARY TABLE %s AS SELECT l.big, (l.%s - (%s)) / l.n AS a FROM %s AS l", fe1, rs,
+            ex("CREATE OR REPLACE TEMPORARY TABLE %s AS SELECT l.big AS key, (l.%s - (%s)) / l.n AS val FROM %s AS l", fe1, rs,
                lin(b, "l.s_"), lv)
         }
     }
-    e_sql <- function(b, resp) sprintf("(v.%s - (%s) - a.a%s)", cn[resp], lin(b, "v."), others_val)
+    e_sql <- function(b, resp) sprintf("(v.%s - (%s) - a.val%s)", cn[resp], lin(b, "v."), others_val)
     resid <- function(b, fe, resp = px + 1L, sums = TRUE) {
         set_values(b, fe, resp)
         if (resp == px + 1L) state <<- list(b = b, fe = fe)
-        from <- sprintf("%s AS v JOIN %s AS a ON v.%s = a.big %s", v, fe1, kb, joins)
+        from <- sprintf("%s AS v JOIN %s AS a ON v.%s = a.key %s", v, fe1, kb, joins)
         if (!sums || !length(others)) {
             r <- q("SELECT SUM(v.w * e * e) AS rss%s FROM (SELECT v.w, %s%s AS e FROM %s) AS v",
                    if (px && sums) paste0(", ", paste(sprintf("SUM(v.w * e * %s) AS xe_%s", xn, xn), collapse = ", ")) else "",
@@ -335,7 +337,7 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
             sprintf("(v.%s - g.%s%s)", xn[j], gn[j], if (length(others)) paste(sprintf(" - z%d.%s", others, gn[j]), collapse = "") else "")
         }, "")
         us <- tmp("scores")
-        ex("CREATE TEMPORARY TABLE %s AS SELECT v.cl, %s FROM %s AS v JOIN %s AS a ON v.%s = a.big JOIN %s AS g ON v.%s = g.big %s %s GROUP BY 1",
+        ex("CREATE TEMPORARY TABLE %s AS SELECT v.cl, %s FROM %s AS v JOIN %s AS a ON v.%s = a.key JOIN %s AS g ON v.%s = g.big %s %s GROUP BY 1",
            us, paste(sprintf("SUM(v.w * %s * %s) AS u%d", e_sql(state$b, px + 1L), mx, xi), collapse = ", "), vc, fe1, kb, gam, kb,
            joins, zj)
         prx <- which(upper.tri(diag(px), diag = TRUE), arr.ind = TRUE)
@@ -345,53 +347,42 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         Mt[prx[, 2:1, drop = FALSE]] <- mm
         list(meat = Mt, G = Gc, nested = nested)
     }
-    ## The FE values of every FE with their levels, in the order of the
-    ## keys: those of the others from R; those of the largest FE read from
-    ## the database, or left there (the name of their table, class
-    ## "xtx_fe_table") beyond xtx.fe_levels_max levels.
-    shifts <- numeric(K)
-    values <- function(b, fe) {
+    ## The FE values of every FE at coefficients b and values fe of the
+    ## others, as tables in the database (xf_fe_table()), in the order of
+    ## the keys: that of the largest FE (the table of the residual pass,
+    ## which a later pass of this operator would replace) and one per other
+    ## FE, of their levels.
+    tables <- function(b, fe) {
         set_values(b, fe, px + 1L)
+        state <<- list(b = b, fe = fe)
         out <- vector("list", K)
-        levels <- vector("list", K)
         for (k in others) {
-            out[[k]] <- fe[lev[[k]]$idx]
-            levels[[k]] <- data.frame(unname(as.list(lev[[k]]$labels)), stringsAsFactors = FALSE)
-            names(levels[[k]]) <- sprintf("k%d", seq_along(levels[[k]]))
+            l <- lev[[k]]
+            tb <- tmp(sprintf("val%d", k))
+            ex("CREATE TEMPORARY TABLE %s AS SELECT l.key, f.val FROM %s AS l JOIN %s AS f USING (idx)", tb, l$table, fo)
+            out[[k]] <- xf_fe_table(tb, con, owner, G[k], labels = l$labels, levkeys = l$key)
         }
-        if (G[ib] <= getOption("xtx.fe_levels_max", 5e6)) {
-            f <- q("SELECT %s, a.a FROM %s AS a JOIN %s AS l USING (big)", paste(sprintf("l.%s", parts[[ib]]), collapse = ", "), fe1, lv)
-            lab <- f[parts[[ib]]]
-            for (j in seq_along(lab)) if (is.factor(lab[[j]])) lab[[j]] <- as.character(lab[[j]])
-            ord <- do.call(order, c(unname(as.list(lab)), method = "radix"))
-            out[[ib]] <- f$a[ord]
-            levels[[ib]] <- stats::setNames(data.frame(unname(as.list(lab)), stringsAsFactors = FALSE)[ord, , drop = FALSE],
-                                            sprintf("k%d", seq_along(lab)))
-            rownames(levels[[ib]]) <- NULL
-        } else {
-            out[[ib]] <- structure(fe1, class = "xtx_fe_table", connection = con, key = "big", value = "a", owner = owner)
-        }
-        list(fe = out, levels = levels)
-    }
-    shift <- function(k, const) {
-        if (k != ib) stop("internal error: only the values of the largest FE stay in the database", call. = FALSE)
-        ex("UPDATE %s SET a = a + %s", fe1, num(const))
+        out[[ib]] <- xf_fe_table(fe1, con, owner, G[ib], labels = list(table = lv, key = "big", parts = parts[[ib]]))
+        out
     }
     list(G = G, project = project, effects = effects, variance = variance, resid = resid, correct = correct, cross = cross,
-         update = update, meat = meat, values = values, shift = shift, big = ib)
+         update = update, meat = meat, tables = tables, big = ib)
 }
 
 ## The rows of a fit with fixed effects on remote data whose largest FE
 ## stays in the database (see xf_fe_rows(), absorb.R, for what is dropped):
 ## the rows are selected and counted in the database, and no level is read.
-## Singletons: the levels with one row of each FE are written to a
-## temporary table, and the rows of those levels left out by a predicate of
-## the design (xtx::design_subset() with DBI::SQL()), until none is left.
+## The levels to drop (those with one row; for a GLM, those whose response
+## is all 0 or all 1) are written to a temporary table per FE, and their
+## rows left out by a predicate of the design (xtx::design_subset() with
+## DBI::SQL()), until none is left.
 ## Returns the list of xf_fe_rows(), with `cols$keys` (the keys of the FE
 ## over the rows kept) and `cols$cl` (that of the clusters) in the place of
 ## the codes; the levels come with the fit (xf_absorb_db()).
-xf_fe_rows_db <- function(problem, fixef.rm, finite = NULL) {
+xf_fe_rows_db <- function(problem, fixef.rm, bounds = list(), finite = NULL) {
     singletons <- fixef.rm %in% c("singleton", "perfect_fit")
+    zero <- isTRUE(bounds$zero) && fixef.rm %in% c("infinite_coef", "perfect_fit")
+    one <- isTRUE(bounds$one) && fixef.rm %in% c("infinite_coef", "perfect_fit")
     x <- problem$x
     cols <- problem$cols
     rc <- Filter(Negate(is.null), cols[intersect(xf_row_columns, names(cols))])
@@ -416,25 +407,54 @@ xf_fe_rows_db <- function(problem, fixef.rm, finite = NULL) {
     s <- xf_sums(if (is.null(w)) 0 else is.finite(w) & w < 0, !keep)
     if (s[1L] > 0) stop(xf_weights_msg, call. = FALSE)
     restrict(keep, s[2L])
-    nsingle <- 0
-    while (singletons) {
-        rel <- xtx::design_relation(x, stats::setNames(keys, sprintf("k%d", seq_along(keys))))
-        ksql <- vapply(rel$sql, xf_key_sql, "")
+    z <- rc$y
+    nsingle <- nperfect <- 0
+    ## The levels that the FE fit perfectly, per FE: those whose response is
+    ## all 0 or all 1 (`pf`: a GLM whose FE would be infinite), and the
+    ## other levels with one row (singletons).
+    perfect <- c(if (zero) "SUM(CASE WHEN z <> 0 THEN 1 ELSE 0 END) = 0", if (one) "SUM(CASE WHEN z <> 1 THEN 1 ELSE 0 END) = 0")
+    pf <- if (length(perfect)) sprintf("(%s)", paste(perfect, collapse = " OR ")) else "FALSE"
+    having <- paste(c(if (length(perfect)) pf, if (singletons) "COUNT(*) = 1"), collapse = " OR ")
+    ## (the levels dropped accumulate in one table per FE, and the rows kept
+    ## are always selected from the rows before the loop: one predicate,
+    ## whatever the number of rounds)
+    base <- list(x = x, rc = rc, keys = keys, clkey = clkey)
+    tabs <- NULL
+    while (nzchar(having)) {
+        rel <- xtx::design_relation(x, c(list(z = z), stats::setNames(keys, sprintf("k%d", seq_along(keys)))))
+        con <- rel$con
+        ksql <- vapply(rel$sql[-1L], xf_key_sql, "")
         from <- sprintf("(%s) AS s WHERE %s", rel$select, rel$filter)
-        tabs <- vapply(seq_along(keys), function(k) {
-            tb <- xf_tmp_name("xtx_fe_single")
-            DBI::dbExecute(rel$con, sprintf("CREATE TEMPORARY TABLE %s AS SELECT %s AS key FROM %s GROUP BY 1 HAVING COUNT(*) = 1",
-                                            tb, ksql[k], from))
+        found <- vapply(seq_along(keys), function(k) {
+            tb <- xf_tmp_name("xtx_fe_drop")
+            DBI::dbExecute(con, sprintf("CREATE TEMPORARY TABLE %s AS SELECT key, %s AS pf FROM (SELECT %s AS key, CAST(%s AS DOUBLE) AS z FROM %s) GROUP BY 1 HAVING %s",
+                                        tb, pf, ksql[k], rel$sql$z, from, having))
             tb
         }, "")
-        pred <- paste(sprintf("%s IN (SELECT key FROM %s)", ksql, tabs), collapse = " OR ")
-        nd <- as.numeric(DBI::dbGetQuery(rel$con, sprintf("SELECT COUNT(*) FROM %s AND (%s)", from, pred))[[1L]])
-        if (nd == 0) {
-            for (tb in tabs) DBI::dbExecute(rel$con, sprintf("DROP TABLE %s", tb))
-            break
+        drop <- paste(sprintf("%s IN (SELECT key FROM %s)", ksql, found), collapse = " OR ")
+        isp <- paste(sprintf("%s IN (SELECT key FROM %s WHERE pf)", ksql, found), collapse = " OR ")
+        cnt <- DBI::dbGetQuery(con, sprintf("SELECT COUNT(*) AS nd, COALESCE(SUM(CASE WHEN %s THEN 1 ELSE 0 END), 0) AS np FROM %s AND (%s)",
+                                            isp, from, drop))
+        nd <- as.numeric(cnt$nd)
+        if (is.null(tabs)) {
+            tabs <- found
+        } else {
+            for (k in seq_along(keys)) {
+                DBI::dbExecute(con, sprintf("INSERT INTO %s SELECT * FROM %s", tabs[k], found[k]))
+                DBI::dbExecute(con, sprintf("DROP TABLE %s", found[k]))
+            }
         }
-        restrict(DBI::SQL(sprintf("NOT (%s)", pred)), nd)
-        nsingle <- nsingle + nd
+        if (nd == 0) break
+        ## (the keys of the rows before the loop: the same expressions)
+        all <- paste(sprintf("%s IN (SELECT key FROM %s)", ksql, tabs), collapse = " OR ")
+        x <- base$x
+        rc <- base$rc
+        keys <- base$keys
+        clkey <- base$clkey
+        restrict(DBI::SQL(sprintf("NOT (%s)", all)), nd)
+        z <- rc$y
+        nperfect <- nperfect + as.numeric(cnt$np)
+        nsingle <- nsingle + nd - as.numeric(cnt$np)
     }
     cols[names(rc)] <- rc
     cols$keys <- keys
@@ -442,13 +462,92 @@ xf_fe_rows_db <- function(problem, fixef.rm, finite = NULL) {
     clv <- problem$cluster
     if (!is.null(clv) && !is.na(match(clv, names(keys)))) clkey <- keys[[match(clv, names(keys))]]
     cols["cl"] <- list(clkey)
-    list(x = x, cols = cols, levels = NULL, nsingle = as.integer(nsingle), nperfect = 0L, rows = NULL, frame = NULL)
+    list(x = x, cols = cols, levels = NULL, nsingle = as.integer(nsingle), nperfect = as.integer(nperfect), rows = NULL,
+         frame = NULL)
+}
+
+## ---------------------------------------------------------------------------
+## The values of a fixed effect as a table in the database: one row per
+## level, with the columns `key` (the level: the value of the FE variable,
+## or the sort key of several) and `val`. `labels`: the values of the
+## variables of each level, for the names of the values read into R: a data
+## frame in the order of `levkeys`, or list(table, key, parts), a table of
+## the database with them. `owner`: what keeps the table (it is dropped when
+## the owner is collected).
+xf_fe_table <- function(name, con, owner, G, labels, levkeys = NULL) {
+    structure(name, class = "xtx_fe_table", connection = con, owner = owner, G = G, labels = labels, levkeys = levkeys)
+}
+
+## The values of every FE of a fit as it keeps them (`handles`: one
+## xf_fe_table() per FE): read into R, with their levels (data frames in the
+## order of the values, as xtx::key_codes() orders them), when the FE has at
+## most getOption("xtx.fe_levels_max", 5e6) levels; else the table.
+## list(fe, levels).
+xf_fe_values <- function(handles) {
+    fe <- levels <- vector("list", length(handles))
+    named <- function(lab) {
+        lab <- data.frame(unname(as.list(lab)), stringsAsFactors = FALSE)
+        for (j in seq_along(lab)) if (is.factor(lab[[j]])) lab[[j]] <- as.character(lab[[j]])
+        stats::setNames(lab, sprintf("k%d", seq_along(lab)))
+    }
+    for (k in seq_along(handles)) {
+        h <- handles[[k]]
+        if (attr(h, "G") > getOption("xtx.fe_levels_max", 5e6)) {
+            fe[[k]] <- h
+            next
+        }
+        con <- attr(h, "connection")
+        lab <- attr(h, "labels")
+        if (is.data.frame(lab)) {
+            r <- DBI::dbGetQuery(con, sprintf("SELECT key, val FROM %s", unclass(h)[1L]))
+            fe[[k]] <- r$val[match(attr(h, "levkeys"), r$key)]
+            levels[[k]] <- named(lab)
+        } else {
+            r <- DBI::dbGetQuery(con, sprintf("SELECT %s, t.val FROM %s AS t JOIN %s AS l ON t.key = l.%s",
+                                              paste(sprintf("l.%s", lab$parts), collapse = ", "), unclass(h)[1L], lab$table, lab$key))
+            lv <- named(r[lab$parts])
+            ord <- do.call(order, c(unname(as.list(lv)), method = "radix"))
+            fe[[k]] <- r$val[ord]
+            levels[[k]] <- lv[ord, , drop = FALSE]
+        }
+        rownames(levels[[k]]) <- NULL
+    }
+    list(fe = fe, levels = levels)
+}
+
+## The values of an FE in the database at the rows of a remote design x, as
+## a column: the value of the row's level (`vars`: the variables of the FE),
+## NULL for a level that the table does not have.
+xf_fe_lookup <- function(x, vars, h) {
+    ## (`vars`: the names of the variables, or their key over the rows of x)
+    key <- if (is.character(vars)) xtx::design_key(x, vars) else vars
+    ksql <- xf_key_sql(xtx::design_relation(x, list(k = key))$sql$k)
+    xtx::design_column(x, DBI::SQL(sprintf("(SELECT xtx_t.val FROM %s AS xtx_t WHERE xtx_t.key = %s)", unclass(h)[1L], ksql)))
+}
+
+## A table of values with a constant added (in place).
+xf_fe_table_shift <- function(h, const) {
+    DBI::dbExecute(attr(h, "connection"), sprintf("UPDATE %s SET val = val + %.17g", unclass(h)[1L], const))
+    h
+}
+
+## The mean of two tables of values over the same levels, a new table (the
+## step halving of a GLM).
+xf_fe_table_mix <- function(a, b) {
+    con <- attr(a, "connection")
+    owner <- new.env(parent = emptyenv())
+    tb <- xf_db_tables(con, owner)("mix")
+    DBI::dbExecute(con, sprintf("CREATE TEMPORARY TABLE %s AS SELECT a.key, (a.val + b.val) / 2 AS val FROM %s AS a JOIN %s AS b USING (key)",
+                                tb, unclass(a)[1L], unclass(b)[1L]))
+    ## (the labels of `a`, whose owner is kept with them)
+    structure(tb, class = "xtx_fe_table", connection = con, owner = list(owner, attr(a, "owner")), G = attr(a, "G"),
+              labels = attr(a, "labels"), levkeys = attr(a, "levkeys"))
 }
 
 #' @noRd
 #' @export
 print.xtx_fe_table <- function(x, ...) {
-    cat(sprintf("<fixed-effect values in the database: table %s, columns `%s` (the level) and `%s` (the value)>\n",
-                unclass(x)[1L], attr(x, "key"), attr(x, "value")))
+    cat(sprintf("<fixed-effect values in the database: table %s, columns `key` (the level) and `val` (the value)>\n",
+                unclass(x)[1L]))
     invisible(x)
 }

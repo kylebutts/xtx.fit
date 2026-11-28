@@ -143,7 +143,9 @@ and the FE values as parameters; the weighted least squares step of each
 iteration is the estimator of linear models with FE of \code{\link[=lm_xtx]{lm_xtx()}} (sums
 over rows, the largest FE eliminated exactly, the others solved densely
 or by conjugate gradients), so the dummies are never formed. The same
-code fits data in memory and remote data.
+code fits data in memory and remote data; remotely the largest FE stays
+in the database, with the values of the FE during the iterations (see
+\emph{Fixed effects} in \code{\link[=lm_xtx]{lm_xtx()}}).
 \itemize{
 \item Rows: rows with a missing value in the model, FE or cluster variables,
 or a zero weight, are dropped; then, iteratively, rows whose FE level

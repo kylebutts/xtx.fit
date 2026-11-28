@@ -25,7 +25,8 @@ for (fo in list(y ~ x1 + x2 | id + firm, y ~ x1 + x2 | id + firm + yr, y ~ x2 | 
     info <- deparse(fo)
     m <- lm_xtx(fo, d, weights = w, vcov = ~firm)
     a <- lm_xtx(fo, con, table = "d", weights = w, vcov = ~firm)
-    op <- options(xtx.fe_levels_max = 10)
+    ## (900 ids: beyond 100 levels; the firms and years are read)
+    op <- options(xtx.fe_levels_max = 100)
     b <- lm_xtx(fo, con, table = "d", weights = w, vcov = ~firm)
     options(op)
     expect_equal(coef(a), coef(m), tolerance = 1e-9, info = info)
@@ -38,11 +39,15 @@ for (fo in list(y ~ x1 + x2 | id + firm, y ~ x1 + x2 | id + firm + yr, y ~ x2 | 
     expect_inherits(b$fixef$id, "xtx_fe_table", info = info)
     ## (the table: one row per level, the values of the fit in memory, with
     ## the constant of the centered design)
-    tb <- DBI::dbGetQuery(con, sprintf("SELECT big, a FROM %s ORDER BY big", unclass(b$fixef$id)[1L]))
-    expect_equal(tb$a, unname(m$fixef$id[as.character(tb$big)]), tolerance = 1e-7, info = info)
+    tb <- DBI::dbGetQuery(con, sprintf("SELECT key, val FROM %s ORDER BY key", unclass(b$fixef$id)[1L]))
+    expect_equal(tb$val, unname(m$fixef$id[as.character(tb$key)]), tolerance = 1e-7, info = info)
     for (k in setdiff(names(m$fixef), "id")) expect_equal(b$fixef[[k]], m$fixef[[k]], tolerance = 1e-7, info = info)
-    expect_error(fitted(b), "stayed in the database", info = info)
     expect_stdout(print(b$fixef$id), "fixed-effect values in the database")
+    ## fitted values, residuals and predictions look the values up there
+    tab <- function(v, col) sort(DBI::dbGetQuery(con, sprintf("SELECT * FROM %s", unclass(v)[1L]))[[col]])
+    expect_equal(tab(fitted(b), ".fitted"), unname(sort(fitted(m))), tolerance = 1e-8, info = info)
+    expect_equal(tab(predict(b, con, table = "d"), ".fitted"), unname(sort(predict(m, d))), tolerance = 1e-8, info = info)
+    expect_error(predict(b, d), "are in the database", info = info)
 }
 
 ## the reduced system is formed by a self-join of the crosstab: beyond
@@ -64,4 +69,35 @@ expect_equal(coef(a), coef(m), tolerance = 1e-9)
 expect_equal(a$fixef$id, m$fixef$id, tolerance = 1e-7)
 expect_equal(unname(sort(DBI::dbGetQuery(con, sprintf("SELECT * FROM %s", unclass(fitted(a))[1L]))$.fitted)),
              unname(sort(fitted(m))), tolerance = 1e-8)
+test_con_done(con)
+
+## GLMs: the values of the FE stay in the database during the iterations;
+## the fit, the rows dropped as perfectly fit and the methods are those in
+## memory, whether the values are read at the end or not
+con <- test_con()
+set.seed(12)
+n <- 6000
+g <- data.frame(x1 = rnorm(n), id = sample(600, n, TRUE), yr = sample(6, n, TRUE), w = runif(n, 0.5, 2))
+g$firm <- (g$id %/% 30 + rbinom(n, 1, 0.1) * sample(20, n, TRUE)) %% 20
+eta <- 0.4 * g$x1 + sin(g$id) / 2 + g$firm / 20
+g$k <- rpois(n, exp(eta))
+g$b <- rbinom(n, 1, plogis(eta))
+DBI::dbWriteTable(con, "g", g)
+tab <- function(v, col) sort(DBI::dbGetQuery(con, sprintf("SELECT * FROM %s", unclass(v)[1L]))[[col]])
+for (cs in list(list(k ~ x1 | id + firm, poisson()), list(b ~ x1 | id + firm, binomial()), list(k ~ x1 | id + firm + yr, quasipoisson()))) {
+    info <- paste(deparse(cs[[1L]]), cs[[2L]]$family)
+    m <- suppressWarnings(glm_xtx(cs[[1L]], cs[[2L]], g, weights = w, vcov = ~firm))
+    for (lim in c(5e6, 100)) {
+        op <- options(xtx.fe_levels_max = lim)
+        a <- suppressWarnings(glm_xtx(cs[[1L]], cs[[2L]], con, table = "g", weights = w, vcov = ~firm))
+        options(op)
+        expect_equal(coef(a), coef(m), tolerance = 1e-8, info = info)
+        expect_equal(se(a), se(m), tolerance = 1e-8, info = info)
+        expect_equal(deviance(a), deviance(m), tolerance = 1e-9, info = info)
+        expect_identical(c(nobs(a), a$nperfect, a$nsingletons, a$iter), c(nobs(m), m$nperfect, m$nsingletons, m$iter), info = info)
+        expect_identical(inherits(a$fixef$id, "xtx_fe_table"), lim == 100, info = info)
+        expect_equal(tab(fitted(a), ".fitted"), unname(sort(fitted(m))), tolerance = 1e-7, info = info)
+        expect_equal(tab(predict(a, con, table = "g"), ".fitted"), unname(sort(predict(m, g))), tolerance = 1e-7, info = info)
+    }
+}
 test_con_done(con)

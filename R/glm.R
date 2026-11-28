@@ -91,7 +91,9 @@
 #' iteration is the estimator of linear models with FE of [lm_xtx()] (sums
 #' over rows, the largest FE eliminated exactly, the others solved densely
 #' or by conjugate gradients), so the dummies are never formed. The same
-#' code fits data in memory and remote data.
+#' code fits data in memory and remote data; remotely the largest FE stays
+#' in the database, with the values of the FE during the iterations (see
+#' *Fixed effects* in [lm_xtx()]).
 #' * Rows: rows with a missing value in the model, FE or cluster variables,
 #'   or a zero weight, are dropped; then, iteratively, rows whose FE level
 #'   the FE fit perfectly, as fixest's `fixef.rm`: `"perfect_fit"`
@@ -439,6 +441,10 @@ xf_irls <- function(u, cf, control, nobs, start = NULL, eta = NULL) {
              extreme = isTRUE(s[3L] > 0))
     }
     move <- function(theta) at(offset(u$lin(theta)))
+    ## (parameters that are not a numeric vector, as those of a fit with FE
+    ## whose values stay in the database, come with their own operations)
+    finite <- u$finite %||% function(theta) all(is.finite(theta))
+    mix <- u$mix %||% function(a, b) (a + b) / 2
     if (u$np == 0L) {
         cur <- at(0 * u$y + u$off)
         if (!cur$valid) return(NULL)
@@ -461,7 +467,7 @@ xf_irls <- function(u, cf, control, nobs, start = NULL, eta = NULL) {
         }
         f <- if (wk$finite) u$wls(wk$w2, wk$z)
         wk <- NULL
-        if (is.null(f) || any(!is.finite(f$theta))) {
+        if (is.null(f) || !finite(f$theta)) {
             warning(gettextf("non-finite coefficients at iteration %d", iter), call. = FALSE)
             break
         }
@@ -483,7 +489,7 @@ xf_irls <- function(u, cf, control, nobs, start = NULL, eta = NULL) {
             warning(if (is.finite(nxt$dev)) "step size truncated: out of bounds"
                     else "step size truncated due to divergence", call. = FALSE)
             for (ii in seq_len(control$maxit)) {
-                new <- (new + theta) / 2
+                new <- mix(new, theta)
                 nxt <- move(new)
                 if (nxt$ok) break
             }
@@ -573,6 +579,9 @@ xf_glm_aic <- function(cf, ck, dev, ll) {
 ## patterns), starting from its fitted means `mu`.
 xf_glm_null <- function(u, cf, control, nobs, mu) {
     u$np <- 1L
+    ## (one number: not the parameters of the units, which can have their own
+    ## operations)
+    u$finite <- u$mix <- NULL
     u$lin <- function(theta) theta
     u$wls <- function(w2, z) {
         s <- xf_sums(w2, w2 * z)
