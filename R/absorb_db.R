@@ -18,11 +18,12 @@
 ##
 ##   Q1 = sum_i s_i s_i' / n_i                    (p + 1) x (p + 1)
 ##   P1 = N1' D1^-1 B1:  sum_i N_ij s_i / n_i     m x (p + 1)
-##   S  = N1' D1^-1 N1:  sum_i N_ij N_ij' / n_i   m x m, sparse (a self-join)
+##   S  = N1' D1^-1 N1:  sum_i N_ij N_ij' / n_i   m x m, sparse (from N1, in R)
 ##
-## with m the levels of the other FE. R holds the reduced system A - S, its
-## right-hand sides B_r - P1 and their solution Z: nothing with one row per
-## level of the largest FE. The values of the largest FE follow from its
+## with m the levels of the other FE. R holds the reduced system A - S (or
+## N1 and d1, when it is applied without being formed), its right-hand
+## sides B_r - P1 and their solution Z: no column of the rows, nor sums
+## within the levels of the largest FE. The values of the largest FE follow from its
 ## normal equations, at coefficients b and values fe_j of the other FE,
 ##
 ##   a_i = (s_z,i - s_X,i b - sum_j N_ij fe_j) / n_i,
@@ -32,8 +33,9 @@
 ## only, from X'We and the sums of w e within the levels of the others.
 ##
 ## R memory grows with the coefficients, the levels of the other FE and the
-## entries of the reduced system; not with the rows, nor with the levels of
-## the largest FE. The values of the FE are tables (xf_fe_table()): read at
+## crosstab N1 (one entry per level of the largest FE and level of another
+## it meets, as the fit in memory holds it), from which S is formed or
+## applied by the rule of the fit in memory; not with the rows. The values of the FE are tables (xf_fe_table()): read at
 ## the end when an FE has at most getOption("xtx.fe_levels_max", 5e6)
 ## levels, else left there, where the methods look them up (xf_fe_lookup()).
 ## A GLM (xf_fe_units_db(), fe_glm.R) keeps them there during its
@@ -169,15 +171,6 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
                sprintf("SELECT v.%s AS big, l.idx AS idx, SUM(v.w) AS n FROM %s AS v JOIN %s AS l ON v.%s = l.key GROUP BY 1, 2",
                        kb, v, lev[[k]]$table, kn[k])
            }, ""), collapse = " UNION ALL "), lv)
-        ## The reduced system is formed by a self-join of the crosstab, of
-        ## sum_i k_i (k_i + 1) / 2 rows (k_i: the levels of the others that
-        ## level i of the largest FE meets): with two FE whose levels all
-        ## meet, it would be dense and its rows out of reach.
-        pairs <- q("SELECT SUM(c * (c + 1) / 2) FROM (SELECT COUNT(*) AS c FROM %s GROUP BY big)", ct)[[1L]]
-        if (pairs > getOption("xtx.fe_join_max", 2e9))
-            stop(sprintf(paste("The fixed effects other than the largest are too densely linked by its levels: the reduced system",
-                               "would take a join of %.3g rows (option xtx.fe_join_max: %.3g)."),
-                         pairs, getOption("xtx.fe_join_max", 2e9)), call. = FALSE)
         ## P1 = N1' D1^-1 B1
         p1 <- q("SELECT c.idx, %s FROM %s AS c JOIN %s AS l USING (big) GROUP BY 1",
                 paste(sprintf("SUM(c.r * l.%s)", sc), collapse = ", "), ct, lv)
@@ -185,10 +178,8 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         P1[p1$idx, ] <- as.matrix(p1[-1L])
         ## B_r - P1
         Brr <- unname(do.call(rbind, lapply(lev[others], `[[`, "B"))) - P1
-        ## S = N1' D1^-1 N1 (lower triangle): a self-join of the crosstab
-        s <- q("SELECT a.idx AS i, b.idx AS j, SUM(a.n * b.r) AS x FROM %s AS a JOIN %s AS b USING (big) WHERE a.idx >= b.idx GROUP BY 1, 2",
-               ct, ct)
         ## A = blockdiag(n) + the crosstabs of the other FE with each other
+        ## (lower triangle)
         ai <- aj <- seq_len(m)
         ax <- unlist(lapply(lev[others], `[[`, "n"), use.names = FALSE)
         if (length(others) > 1L) for (u in seq_along(others)[-length(others)]) for (t in (u + 1L):length(others)) {
@@ -198,24 +189,44 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
             aj <- c(aj, cc$j)
             ax <- c(ax, cc$x)
         }
-        Rm <- Matrix::sparseMatrix(i = c(ai, s$i), j = c(aj, s$j), x = c(ax, -s$x), dims = c(m, m), symmetric = TRUE,
-                                   repr = "C")
+        ## The crosstab N1 (one entry per level of the largest FE and level
+        ## of another it meets), read as the fit in memory holds it; the
+        ## reduced system formed from it or applied without being formed by
+        ## the rule of that fit (xf_fe_reduced(), absorb.R). (Forming S by a
+        ## self-join of the crosstab in the database costs sum_i k_i (k_i +
+        ## 1) / 2 joined rows, k_i the levels of the others that level i of
+        ## the largest FE meets: with random matching, 1e9 rows at 5e7 rows,
+        ## for an S with far more entries than N1.)
+        ## (the columns of N1: the levels of the largest FE in any order, d1
+        ## their inverse weights in the same order; every level is in the
+        ## crosstab, its rows having a level of each other FE)
+        nt <- q("SELECT r.j, CAST(c.idx AS INTEGER) AS idx, c.n, r.n AS nb FROM %s AS c JOIN (SELECT big, CAST(row_number() OVER () AS INTEGER) AS j, n FROM %s) AS r USING (big)",
+                ct, lv)
+        d1 <- numeric(G[ib])
+        d1[nt$j] <- 1 / nt$nb
+        N <- Matrix::sparseMatrix(i = nt$idx, j = nt$j, x = nt$n, dims = c(m, G[ib]), repr = "C")
+        rm(nt)
         ## the reference levels: one per connected set of levels of each
-        ## other FE (levels that a level of the largest FE links: the pattern
-        ## of the diagonal block of S)
+        ## other FE (levels that a level of the largest FE links: the rows of
+        ## N1 of that FE)
         ref <- integer(0)
         ncomp <- integer(length(others))
         for (u in seq_along(others)) {
-            ix <- which(block == u)
-            Sb <- Matrix::sparseMatrix(i = c(s$i, s$j, ix), j = c(s$j, s$i, ix), x = 1, dims = c(m, m))[ix, ix, drop = FALSE]
-            comp <- xf_fe_components(methods::as(methods::as(Sb, "generalMatrix"), "CsparseMatrix"))
+            comp <- xf_fe_components(N[block == u, , drop = FALSE])
             ncomp[u] <- max(comp)
-            ref <- c(ref, ix[!duplicated(comp)])
+            ref <- c(ref, which(block == u)[!duplicated(comp)])
         }
         keep <- setdiff(seq_len(m), ref)
-        Rk <- Rm[keep, keep, drop = FALSE]
+        mk <- length(keep)
+        A <- Matrix::sparseMatrix(i = ai, j = aj, x = ax, dims = c(m, m), repr = "C")[keep, keep, drop = FALSE]
+        map <- rep(-1L, m)
+        map[keep] <- seq_len(mk) - 1L
+        Rk <- xf_fe_reduced(A, N, map, d1, mk, opts)
+        formed <- !inherits(Rk, "xtx_fe_op")
         cache <- new.env(parent = emptyenv())
-        info0 <- list(m = length(keep), nnz_R = length(s$x), nnz_N = NA_integer_, formed = TRUE, ncomp = ncomp)
+        info0 <- list(m = mk, nnz_R = if (formed) length(Rk@x) else NA_integer_, nnz_N = length(N@x), formed = formed,
+                      ncomp = ncomp)
+        rm(N)
         last <- NULL
         solve_r <- function(B, Z0 = NULL) {
             Z <- matrix(0, m, ncol(B))

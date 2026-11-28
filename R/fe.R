@@ -155,17 +155,14 @@ xf_fe_labels <- function(lv) {
 #'   selected there (singletons too), the sums within its levels and its
 #'   crosstab with the other FE are temporary tables, and R solves the
 #'   system over the levels of the other FE: memory grows with the
-#'   coefficients, the levels of the other FE and the links between them,
-#'   not with the rows nor with the levels of the largest FE. The values
+#'   coefficients, the levels of the other FE and the crosstab of the
+#'   largest FE with them (as in memory), not with the rows. The values
 #'   of an FE are read at the end when it has at most
 #'   `getOption("xtx.fe_levels_max", 5e6)` levels; beyond, they stay in the
 #'   database: `fit$fixef` holds the name of their table (columns `key`,
 #'   the level, and `val`), and `fitted()`, `residuals()` and `predict()`
-#'   on remote data of the same connection look them up there. When the
-#'   other FE are so densely linked by the levels of the largest that the
-#'   system over them cannot be formed (a join of more than
-#'   `getOption("xtx.fe_join_max", 2e9)` rows), the fit is an error. The
-#'   same holds for [glm_xtx()], whose FE values stay in the database
+#'   on remote data of the same connection look them up there. The same
+#'   holds for [glm_xtx()], whose FE values stay in the database
 #'   during the iterations.
 #' @param vcov With fixed effects: `"iid"` or a one-sided formula naming a
 #'   cluster variable (`~firm`). Without fixed effects only `"iid"`.

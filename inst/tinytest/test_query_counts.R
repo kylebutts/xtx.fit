@@ -44,13 +44,14 @@ expect_equal(nq(glm_xtx(yb ~ x1 + f, binomial("probit"), con, table = "d", compr
 expect_equal(nq(glm_xtx(yb ~ xd + f, binomial("probit"), con, table = "d", compress = TRUE)), 17L,
              info = "probit compressed")
 ## FE-LM: the largest FE stays in the database (absorb_db.R): the tables of
-## its sums and crosstab, the aggregates over them, the table of its
-## values and the residual pass; the rows are selected there too.
-expect_equal(nq(lm_xtx(y ~ x1 + xd | a + b, con, table = "d")), 34L, info = "FE-LM")
-expect_equal(nq(lm_xtx(y ~ x1 + xd | a + b, con, table = "d", vcov = ~a)), 42L,
+## its sums and crosstab, the aggregates over them, the crosstab read, the
+## table of its values and the residual pass; the rows are selected there
+## too.
+expect_equal(nq(lm_xtx(y ~ x1 + xd | a + b, con, table = "d")), 33L, info = "FE-LM")
+expect_equal(nq(lm_xtx(y ~ x1 + xd | a + b, con, table = "d", vcov = ~a)), 41L,
              info = "FE-LM cluster")
 ## (a GLM: the tables again at each iteration, with the working weights)
-expect_equal(nq(glm_xtx(yp ~ x1 + xd | a + b, poisson, con, table = "d", vcov = ~a)), 148L,
+expect_equal(nq(glm_xtx(yp ~ x1 + xd | a + b, poisson, con, table = "d", vcov = ~a)), 143L,
              info = "FE-GLM Poisson cluster")
 
 ## the counter sees statements xtx_query() does not log

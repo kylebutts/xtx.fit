@@ -2,7 +2,7 @@
 ## database (absorb_db.R). The fits themselves are compared with those in
 ## memory in test_fe.R and test_remote_*.R; here, what is specific to the
 ## database: the values of the largest FE left there, the statements, the
-## limit on the join of the reduced system.
+## reduced system formed or not as in memory.
 if (!requireNamespace("duckdb", quietly = TRUE) || !requireNamespace("DBI", quietly = TRUE))
     exit_file("duckdb is not installed")
 source("helpers.R")
@@ -50,11 +50,29 @@ for (fo in list(y ~ x1 + x2 | id + firm, y ~ x1 + x2 | id + firm + yr, y ~ x2 | 
     expect_error(predict(b, d), "are in the database", info = info)
 }
 
-## the reduced system is formed by a self-join of the crosstab: beyond
-## xtx.fe_join_max rows, an error
-op <- options(xtx.fe_join_max = 10)
-expect_error(lm_xtx(y ~ x1 + x2 | id + firm, con, table = "d"), "too densely linked")
-options(op)
+## the crosstab is read and the reduced system formed or applied without
+## being formed by the rule of the fit in memory (forced here: solver =
+## "pcg", form_max 0 never formed, Inf always); the fit is the same
+for (fo in list(y ~ x1 + x2 | id + firm, y ~ x1 + x2 | id + firm + yr)) {
+    m <- lm_xtx(fo, d, weights = w, vcov = ~firm)
+    for (cs in list(list(fm = 0, pc = "auto", formed = FALSE), list(fm = Inf, pc = "auto", formed = TRUE),
+                    list(fm = 0, pc = "ichol", formed = TRUE))) {
+        info <- paste(deparse(fo), cs$fm, cs$pc)
+        op <- options(xtx.fe_solver = "pcg", xtx.fe_form_max = cs$fm, xtx.fe_precond = cs$pc)
+        a <- lm_xtx(fo, con, table = "d", weights = w, vcov = ~firm)
+        mm <- lm_xtx(fo, d, weights = w, vcov = ~firm)
+        options(op)
+        expect_identical(a$fe_info$formed, cs$formed, info = info)
+        expect_identical(mm$fe_info$formed, cs$formed, info = info)
+        expect_identical(a$fe_info$solver, "pcg", info = info)
+        expect_identical(a$fe_info$m, mm$fe_info$m, info = info)
+        expect_identical(a$fe_info$nnz_N, mm$fe_info$nnz_N, info = info)
+        expect_equal(coef(a), coef(m), tolerance = 1e-9, info = info)
+        expect_equal(se(a), se(m), tolerance = 1e-9, info = info)
+        expect_equal(sigma(a), sigma(m), tolerance = 1e-10, info = info)
+        for (k in names(m$fixef)) expect_equal(a$fixef[[k]], m$fixef[[k]], tolerance = 1e-7, info = paste(info, k))
+    }
+}
 
 ## singletons are removed in the database, as in memory
 ds <- d

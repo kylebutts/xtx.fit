@@ -163,6 +163,9 @@ write_fe_source <- function(con, dir, d, name) {
 # generic) is not counted again. Returns list(value, count); the functions
 # are untraced on exit, even on error.
 count_queries <- function(expr) {
+    ## (the temporary tables of earlier fits are dropped by finalizers: a
+    ## collection first, so that none runs, and is counted, during `expr`)
+    invisible(gc())
     state <- new.env()
     state$count <- 0L
     state$depth <- 0L

@@ -395,24 +395,31 @@ xf_fe_system <- function(G, nk, crosstab, opts) {
     N <- methods::as(methods::as(sys$Ntr, "generalMatrix"), "CsparseMatrix")
     map <- rep(-1L, m)
     map[keep] <- seq_len(mk) - 1L
-    nnzN <- max(length(N@x), mk)
-    form <- opts$solver == "dense" || opts$precond == "ichol" ||
-        (opts$solver == "auto" && mk <= (opts$dense_max %||% 1000L))
-    fm <- if (form) Inf else opts$form_max %||% 25
-    S <- .Call(C_xf_fe_schur, A@p, A@i, A@x, N@p, N@i, N@x, map, 1 / sys$D1,
-               as.double(if (is.finite(fm)) min(fm, 1) * nnzN else Inf), as.double(fm * nnzN))
-    if (!is.null(S)) {
-        sys$R <- methods::new("dsCMatrix", Dim = c(mk, mk), uplo = "L", p = S[[1L]], i = S[[2L]], x = S[[3L]])
-    } else {
-        sys$R <- structure(list(A = A, N = N, map = map, d = 1 / sys$D1, m = mk), class = "xtx_fe_op")
-    }
+    sys$R <- xf_fe_reduced(A, N, map, 1 / sys$D1, mk, opts)
     sys$keep <- keep
     sys$cache <- new.env(parent = emptyenv()) # the preconditioner, built once
     sys$block <- rep(seq_along(rest), sys$Gr)[keep]
     sys$m <- m
-    sys$info <- list(m = mk, nnz_R = if (is.null(S)) NA_integer_ else length(S[[3L]]),
-                     nnz_N = length(N@x), formed = !is.null(S), ncomp = ncomp)
+    formed <- !inherits(sys$R, "xtx_fe_op")
+    sys$info <- list(m = mk, nnz_R = if (formed) length(sys$R@x) else NA_integer_,
+                     nnz_N = length(N@x), formed = formed, ncomp = ncomp)
     sys
+}
+
+## The reduced system R = A - N diag(d) N' on the mk levels kept (A: lower
+## triangle on those levels; N: the crosstab, its rows mapped to those of R
+## by `map`, -1 for a reference): formed (a dsCMatrix, xf_fe_schur()) or
+## not (a "xtx_fe_op"), by the rule of xf_fe_system(). Shared by the fits in
+## memory and on remote data (absorb_db.R).
+xf_fe_reduced <- function(A, N, map, d, mk, opts) {
+    nnzN <- max(length(N@x), mk)
+    form <- opts$solver == "dense" || opts$precond == "ichol" ||
+        (opts$solver == "auto" && mk <= (opts$dense_max %||% 1000L))
+    fm <- if (form) Inf else opts$form_max %||% 25
+    S <- .Call(C_xf_fe_schur, A@p, A@i, A@x, N@p, N@i, N@x, map, d,
+               as.double(if (is.finite(fm)) min(fm, 1) * nnzN else Inf), as.double(fm * nnzN))
+    if (is.null(S)) return(structure(list(A = A, N = N, map = map, d = d, m = mk), class = "xtx_fe_op"))
+    methods::new("dsCMatrix", Dim = c(mk, mk), uplo = "L", p = S[[1L]], i = S[[2L]], x = S[[3L]])
 }
 
 ## A = K^- B (split by FE) and Q = B' K^- B, for B a list of G_k x q

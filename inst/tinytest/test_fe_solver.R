@@ -84,9 +84,10 @@ for (type in c("simple", "difficult")) {
                                                       engine = eng, chunk_size = 7000)))
                 ar <- r$value
                 expect_identical(r$warnings, character(0), info = paste(inf, eng))
-                ## (remotely the reduced system is always formed, in the
-                ## database: absorb_db.R)
-                expect_true(ar$fe_info$formed, info = paste(inf, eng))
+                ## (remotely, the crosstab is read
+                ## and the system formed or not as in memory: absorb_db.R)
+                expect_identical(ar$fe_info$formed, a$fe_info$formed, info = paste(inf, eng))
+                expect_identical(ar$fe_info$precond, a$fe_info$precond, info = paste(inf, eng))
                 expect_equal(unname(coef(ar)), unname(coef(b)), tolerance = TOL, info = paste(inf, eng, "coef"))
                 expect_equal(plain(vcov(ar)), plain(vcov(a)), tolerance = TOL, info = paste(inf, eng, "vcov"))
             }
