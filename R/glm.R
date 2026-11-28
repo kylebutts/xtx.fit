@@ -8,8 +8,8 @@
 ## One loop (xf_irls()) fits every model. It runs on "units", which give it
 ## the two operations that differ between models: the linear predictor at
 ## parameters, and the weighted least squares step. The units are
-##  * the rows of a design (xf_glm_units(): steps by xf_wls(), qr() of the
-##    scaled design with lm()'s pivoting and glm.fit()'s tolerance);
+##  * the rows of a design (xf_glm_units(): steps by xf_wls(), the core of
+##    the fits with fixed effects with none);
 ##  * the patterns of rows that share their design inputs and their offset
 ##    (the same, on the design of the patterns);
 ##  * the rows of a design with fixed effects (xf_fe_units(), fe_glm.R:
@@ -42,14 +42,15 @@
 #'
 #' **Method.** The iterations are those of [glm.fit()]: starting values
 #' from `family$initialize` or `start`, a weighted least squares problem at
-#' each iteration, solved with [qr()][xtx::design_qr] on the scaled design
-#' (columns pivoted, and aliased columns detected, as in `glm.fit()`, with
-#' its tolerance `min(1e-7, epsilon / 1000)`), step halving when the
+#' each iteration, solved as [lm_xtx()] solves it (the normal equations of
+#' the design with numeric variables centered, once for the fit; aliased
+#' columns by its rule, with tolerance `1e-9`), step halving when the
 #' deviance is not finite or the fitted values are invalid, the convergence
 #' rule `|dev - dev_old| / (|dev| + 0.1) < epsilon`, and the same warnings
 #' (non-convergence, boundary, fitted probabilities numerically 0 or 1).
-#' The fit reaches the optimum of `glm()`, with the same aliased
-#' coefficients and degrees of freedom. Both stop within `epsilon` of it,
+#' The fit reaches the optimum of `glm()`, with the same degrees of freedom
+#' and the same aliased coefficients for columns that are exactly collinear
+#' (see *Aliased columns* in [lm_xtx()]). Both stop within `epsilon` of it,
 #' not at the same point: at the default `epsilon` coefficients agree to
 #' about `1e-4` standard errors, and to rounding as `epsilon` gets smaller.
 #'
@@ -122,9 +123,9 @@
 #'   in the formula, clustering by more than one variable, a design matrix
 #'   as first argument.
 #'
-#' **What is kept.** As in [lm_xtx()]: the coefficients, the factor `R`
-#' of the last weighted least squares problem (which gives the covariance
-#' matrix, as in [summary.glm()]), the deviances, AIC, degrees of freedom,
+#' **What is kept.** As in [lm_xtx()]: the coefficients, the unscaled
+#' covariance of the last weighted least squares problem (as in
+#' [summary.glm()]), the deviances, AIC, degrees of freedom,
 #' the number of iterations, and, with `model = TRUE`, the model frame and
 #' design, from which [residuals()], [fitted()] and [predict()] are
 #' recomputed.
@@ -177,7 +178,7 @@
 #' @return An object of class `c("xtx_glm", "xtx_fit")` (with fixed effects,
 #'   `"xtx_glm_fe"` first): a list with, among others,
 #'   `coefficients`, `deviance`, `null.deviance`, `aic`, `iter`, `converged`,
-#'   `boundary`, `df.residual`, `df.null`, `nobs`, `rank`, `pivot`, `R`,
+#'   `boundary`, `df.residual`, `df.null`, `nobs`, `rank`, `cov.unscaled`,
 #'   `family`, `compressed`, `patterns`, `rows`, `spec`, `call` and `terms`.
 #' @examples
 #' set.seed(1)
@@ -246,10 +247,6 @@ xf_glm_family <- function(family, env) {
 
 ## ---- checks ------------------------------------------------------------------
 
-## The rows where a logical column is TRUE, as a logical column that is
-## never NA (NA counts as FALSE): its sum counts them.
-xf_true <- function(cond) cond & !is.na(cond)
-
 ## X b: a vector for a vector b (in memory, a matrix for a matrix b), a
 ## column remotely.
 xf_mult <- function(x, b) if (is.matrix(b)) x %*% b else drop(x %*% b)
@@ -262,7 +259,7 @@ xf_glm_checks <- function(cols, cf, start) {
     w <- cols$w
     one <- 0 * y + 1
     zero <- 0 * y
-    count <- xf_true
+    count <- xf_count
     sums <- list(n = one, nz = count(w != 0), sw = w, swy = w * y,
                  maxn = if (cf$binomial) count(cols$n > 1) else zero,
                  slw = if (cf$aic == "gaussian") col_ifelse(w > 0, log(w), 0) else zero,
@@ -285,7 +282,7 @@ xf_glm_checks <- function(cols, cf, start) {
     if (fam == "gaussian" && is.null(start) && cf$link %in% c("inverse", "log"))
         add(if (cf$link == "inverse") y == 0 else y <= 0, xf_start_msg)
     all_cols <- c(sums, lapply(chk, function(x) count(x$cond)))
-    s <- unname(do.call(col_sums, unname(all_cols)))
+    s <- do.call(xf_sums, unname(all_cols))
     ck <- stats::setNames(as.list(s[seq_along(sums)]), names(sums))
     if (ck$n == 0) stop("0 (non-NA) cases", call. = FALSE)
     if (ck$neg > 0) stop(xf_weights_msg, call. = FALSE)
@@ -305,10 +302,23 @@ xf_start_msg <- "cannot find valid starting values: please specify some"
 
 ## The fit of a design without fixed effects, on its patterns when rows
 ## share them, else on its rows: the fields of the estimator (see xf_fit()).
-xf_glm_fit <- function(x, cols, family, start, control, intercept, compress) {
+xf_glm_fit <- function(x, cols, family, start, control, intercept, compress, center = TRUE) {
+    ## On the design with numeric variables centered, when that is an exact
+    ## transform of it (once for the fit, not at each step), mapped back;
+    ## when the aliased columns do not allow it, on the design itself.
+    if (center && is.null(start) && ncol(x) > 0L && xf_fe_control()$center) {
+        ctr <- design_center(x, cols)
+        if (!is.null(ctr)) {
+            fit <- xf_glm_uncenter(xf_glm_fit(ctr$x, ctr$cols, family, start, control, intercept, compress, FALSE),
+                                   ctr$T, colnames(x))
+            if (!is.null(fit)) return(fit)
+        }
+    }
     cf <- xf_column_family(family)
     ck <- xf_glm_checks(cols, cf, start)
-    tol <- min(1e-07, control$epsilon / 1000)
+    ## aliasing: the criterion and tolerance of the fits with FE (feglm()'s
+    ## collin.tol = 1e-9)
+    tol <- 1e-09
     p <- ncol(x)
     if (!is.null(start) && length(start) != p)
         stop(gettextf("length of 'start' should equal %d and correspond to initial coefs for %s",
@@ -341,9 +351,31 @@ xf_glm_fit <- function(x, cols, family, start, control, intercept, compress) {
     }
     coef <- res$theta
     coef[res$fit$aliased] <- NA
-    c(list(coefficients = stats::setNames(coef, colnames(x)), pivot = res$fit$pivot, R = res$fit$R, tol = tol),
+    c(list(coefficients = stats::setNames(coef, colnames(x)), cov.unscaled = res$fit$cov.unscaled, tol = tol),
+      if (!is.null(res$fit$nullspace)) list(nullspace = res$fit$nullspace),
       xf_glm_result(res, u, rows, cols, family, cf, ck, control, intercept),
       list(compressed = compressed, patterns = if (compressed) length(u$W) else ck$n))
+}
+
+## A fit of xf_glm_fit() on the centered design X~ = X T mapped back to X:
+## b = T b~ and the covariance T V T'. NULL when a kept column of X~ uses an
+## aliased column of X.
+xf_glm_uncenter <- function(fit, Tm, cn) {
+    bt <- unname(fit$coefficients)
+    al <- which(is.na(bt))
+    kp <- which(!is.na(bt))
+    if (length(al) && length(kp) && any(Tm[al, kp] != 0)) return(NULL)
+    bt[al] <- 0
+    b <- drop(Tm %*% bt)
+    b[al] <- NA_real_
+    fit$coefficients <- stats::setNames(b, cn)
+    if (length(kp)) {
+        Tk <- Tm[kp, kp, drop = FALSE]
+        fit$cov.unscaled[kp, kp] <- Tk %*% fit$cov.unscaled[kp, kp, drop = FALSE] %*% t(Tk)
+    }
+    dimnames(fit$cov.unscaled) <- list(cn, cn)
+    if (!is.null(fit$nullspace)) fit$nullspace <- Tm %*% fit$nullspace
+    fit
 }
 
 ## The units of a design for the loop, its rows or its patterns: the
@@ -351,18 +383,19 @@ xf_glm_fit <- function(x, cols, family, start, control, intercept, compress) {
 ## `C`, the part of the deviance of the rows that the units leave out, and,
 ## for the starting values of a binomial family, the trials `n` and whether
 ## the response had two columns (patterns: their weights are their trials).
-## The steps are those of xf_wls() (qr() of the scaled design, lm()'s
-## pivoting) at tolerance `tol`.
+## The steps are those of xf_wls() at tolerance `tol`, on a design that is
+## centered already.
 xf_glm_units <- function(x, y, W, off, tol, C = 0, n = W, cbind = FALSE) {
     p <- ncol(x)
     list(y = y, W = W, off = off %||% 0, C = C, n = n, cbind = cbind, np = p,
          lin = function(theta) xf_mult(x, theta),
          wls = function(w2, z) {
-             f <- xf_wls(x, z, w2, tol, FALSE, sums = FALSE)
-             aliased <- !(seq_len(p) %in% f$pivot[seq_len(f$rank)])
+             f <- xf_wls(x, z, w2, tol, FALSE, sums = FALSE, center = FALSE)
              theta <- unname(f$coefficients)
+             aliased <- is.na(theta)
              theta[aliased] <- 0
-             list(theta = theta, rank = f$rank, aliased = aliased, pivot = f$pivot, R = unname(f$R))
+             list(theta = theta, rank = f$rank, aliased = aliased, cov.unscaled = f$cov.unscaled,
+                  nullspace = f$nullspace)
          })
 }
 
@@ -400,7 +433,7 @@ xf_irls <- function(u, cf, control, nobs, start = NULL, eta = NULL) {
         mu <- col_compute(cf$linkinv(eta), table = FALSE)
         v <- cf$valid(eta, mu)
         bd <- if (!is.null(cf$boundary)) cf$boundary(mu)
-        s <- unname(col_sums(cf$dev(u$y, mu, u$W), if (is.null(v)) 0 else !v, if (is.null(bd)) 0 else bd))
+        s <- xf_sums(cf$dev(u$y, mu, u$W), if (is.null(v)) 0 else xf_count(v, negate = TRUE), if (is.null(bd)) 0 else bd)
         dev <- s[1L] + u$C
         list(eta = eta, mu = mu, dev = dev, valid = isTRUE(s[2L] == 0), ok = is.finite(dev) && isTRUE(s[2L] == 0),
              extreme = isTRUE(s[3L] > 0))
@@ -410,7 +443,7 @@ xf_irls <- function(u, cf, control, nobs, start = NULL, eta = NULL) {
         cur <- at(0 * u$y + u$off)
         if (!cur$valid) return(NULL)
         return(c(cur, list(theta = numeric(0), iter = 0L, conv = TRUE, boundary = TRUE,
-                           fit = list(rank = 0L, aliased = logical(0), pivot = integer(0), R = matrix(0, 0, 0)))))
+                           fit = list(rank = 0L, aliased = logical(0), cov.unscaled = matrix(0, 0, 0)))))
     }
     if (is.null(eta))
         eta <- if (is.null(start)) cf$linkfun(cf$mustart(u$y, u$W, u$n, u$cbind)) else offset(u$lin(start))
@@ -515,8 +548,8 @@ xf_glm_final <- function(cols, cf, ck, eta, mu, dev, intercept) {
     ## (the weighted log densities of binomial, poisson and Gamma; zero for
     ## the others)
     ll <- cf$loglik(y, mu, w, m = if (cf$aic == "binomial" && ck$maxn > 0) cols$n else w, disp = dev / ck$sw)
-    s <- unname(col_sums(col_ifelse(good, w * (y - mu)^2 / cf$variance(mu), 0), !xf_true(good),
-                         cf$dev(y, wtd, w), ll))
+    s <- xf_sums(col_ifelse(good, w * (y - mu)^2 / cf$variance(mu), 0), xf_count(good, negate = TRUE),
+                 cf$dev(y, wtd, w), ll)
     list(pearson = s[1L], zero = isTRUE(s[2L] > 0), nulldev = s[3L], ll = s[4L])
 }
 
@@ -542,7 +575,7 @@ xf_glm_null <- function(u, cf, control, nobs, mu) {
     u$np <- 1L
     u$lin <- function(theta) theta
     u$wls <- function(w2, z) {
-        s <- unname(col_sums(w2, w2 * z))
+        s <- xf_sums(w2, w2 * z)
         if (!all(is.finite(s))) return(NULL)
         list(theta = if (s[1L] > 0) s[2L] / s[1L] else 0, rank = as.integer(s[1L] > 0))
     }

@@ -7,7 +7,6 @@ library(xtx.fit)
 ns <- asNamespace("xtx")
 nf <- asNamespace("xtx.fit")
 ## (the layers of the fits are internal to xtx.fit: reached through its namespace)
-xf_wls <- nf$xf_wls
 xf_c_irls_working <- nf$xf_c_irls_working
 clf <- function(nm) get(paste0("C_", nm), nf)
 cl <- function(nm) get(paste0("C_", nm), ns)
@@ -51,17 +50,6 @@ for (wt in list(NULL, ww)) {
     sw <- if (is.null(wt)) n else sum(wt)
     expect_identical(m[c(1L, 3L)], c(sum(wz * zz), sum(wz)))
     expect_identical(m[4L], if (is.null(wt)) sum((zz - sum(wz) / sw)^2) else sum(wt * (zz - sum(wz) / sw)^2))
-}
-
-## residual sums of xf_wls()
-for (wt in list(NULL, w)) for (icpt in c(TRUE, FALSE)) {
-    s <- .Call(clf("xf_ls_sums"), zz, xb, wt, icpt)
-    r <- zz - xb
-    rss <- if (is.null(wt)) sum(r^2) else sum(ifelse(wt > 0, wt * r^2, 0))
-    ww1 <- if (is.null(wt)) 1 else wt
-    fbar <- if (is.null(wt)) mean(xb) else sum(wt * xb) / sum(wt)
-    mss <- if (icpt) sum(ww1 * (xb - fbar)^2) else sum(ww1 * xb^2)
-    expect_identical(s, c(rss, mss))
 }
 
 ## IRLS working columns, Poisson deviance, binomial log densities
@@ -108,12 +96,6 @@ expect_identical(.Call(clf("xf_binomial_ll"), tr, yb, W, p),
 ## the generic code on other vectors (here named ones) and on remote
 ## columns, with the same values
 nmd <- function(x) stats::setNames(x, seq_along(x))
-for (wt in list(NULL, w)) for (icpt in c(TRUE, FALSE)) {
-    s <- nf$xf_c_ls_sums(zz, xb, wt, icpt)
-    expect_identical(s, .Call(clf("xf_ls_sums"), zz, xb, wt, icpt))
-    expect_identical(s, nf$xf_c_ls_sums(nmd(zz), xb, wt, icpt))
-}
-expect_error(nf$xf_c_ls_sums(zz, xb[-1L], NULL, TRUE), "one value per row")
 k <- xf_c_irls_working(W, eta, mu, y, 0, v2, me2)
 expect_identical(k, .Call(clf("xf_glm_working"), W, eta, mu, y, 0, v2, me2))
 kg <- xf_c_irls_working(nmd(W), eta, mu, y, 0, v2, me2)
@@ -184,10 +166,6 @@ if (requireNamespace("duckdb", quietly = TRUE)) {
     DBI::dbWriteTable(con, "fz", df)
     R <- design_matrix(~ 1, con, table = "fz")
     rc <- function(nm) ns$xtx_p_column(R, sprintf('CAST(s."%s" AS DOUBLE)', nm))
-    for (wt in list(NULL, "w")) for (icpt in c(TRUE, FALSE)) {
-        expect_equal(nf$xf_c_ls_sums(rc("zz"), rc("xb"), if (!is.null(wt)) rc(wt), icpt),
-                     nf$xf_c_ls_sums(zz, xb, if (!is.null(wt)) wp, icpt), tolerance = 1e-10)
-    }
     km <- xf_c_irls_working(Wp, eta, mu, y, 0, v, me)
     for (tb in c(FALSE, TRUE)) {
         kr <- xf_c_irls_working(rc("pw"), rc("eta"), rc("mu"), rc("y"), 0, rc("v"), rc("me"), table = tb)

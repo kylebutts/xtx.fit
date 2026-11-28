@@ -57,7 +57,6 @@ SEXP xf_fe_fitted_add(SEXP, SEXP, SEXP);
 SEXP xf_fe_resid(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP xf_glm_working(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP xf_poisson_dev(SEXP, SEXP, SEXP);
-SEXP xf_ls_sums(SEXP, SEXP, SEXP, SEXP);
 SEXP xf_binomial_ll(SEXP, SEXP, SEXP, SEXP);
 
 #endif

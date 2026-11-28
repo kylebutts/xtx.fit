@@ -594,7 +594,7 @@ d2$k[4] <- NA
 DBI::dbWriteTable(con, "d2", d2)
 fit_names <- function(fit) sort(names(fit))
 f <- lm_xtx(yna ~ x + f, d2, weights = w, offset = z, na.action = na.exclude)
-expect_identical(fit_names(f), sort(c("coefficients", "rank", "pivot", "R", "tol", "rss", "mss", "intercept",
+expect_identical(fit_names(f), sort(c("coefficients", "rank", "cov.unscaled", "tol", "rss", "mss", "intercept",
     "df.residual", "sigma", "nobs", "sumlogw", "weighted", "compressed", "patterns", "rows", "spec", "call",
     "terms", "contrasts", "xlevels", "na.action", "offset_call", "env", "model", "data")))
 expect_inherits(f$na.action, "exclude")
@@ -607,7 +607,7 @@ f <- lm_xtx(yna ~ x + f, d2, weights = w, offset = z, na.action = na.exclude, mo
 expect_null(f$data)
 expect_null(f$model)
 f <- lm_xtx(yna ~ x + f, con, table = "d2", weights = w, offset = z, na.action = na.exclude)
-expect_identical(fit_names(f), sort(c("coefficients", "rank", "pivot", "R", "tol", "rss", "mss", "intercept",
+expect_identical(fit_names(f), sort(c("coefficients", "rank", "cov.unscaled", "tol", "rss", "mss", "intercept",
     "df.residual", "sigma", "nobs", "sumlogw", "weighted", "compressed", "patterns", "rows", "spec", "method",
     "contrasts", "xlevels", "data", "na.action", "offset_call", "env", "call", "terms")))
 expect_inherits(f$na.action, "xtx_remote_exclude")
@@ -620,7 +620,7 @@ expect_identical(f$method, "patterns")
 expect_false(is.null(f$data))
 
 f <- glm_xtx(k ~ x + f, poisson, d2, weights = w, offset = log(z), na.action = na.exclude)
-expect_identical(fit_names(f), sort(c("coefficients", "rank", "pivot", "R", "tol", "deviance", "null.deviance",
+expect_identical(fit_names(f), sort(c("coefficients", "rank", "cov.unscaled", "tol", "deviance", "null.deviance",
     "aic", "iter", "converged", "boundary", "df.residual", "df.null", "nobs", "rows", "pearson", "zero_weights",
     "family", "intercept", "compressed", "patterns", "control", "spec", "data", "call", "terms",
     "formula", "contrasts", "xlevels", "na.action", "offset_call", "env", "model")))
@@ -631,7 +631,7 @@ f <- glm_xtx(k ~ x + f, poisson, d2, model = FALSE)
 expect_null(f$data)
 expect_null(f$model)
 f <- glm_xtx(k ~ x + f, poisson, con, table = "d2", weights = w, offset = log(z), na.action = na.exclude)
-expect_identical(fit_names(f), sort(c("coefficients", "rank", "pivot", "R", "tol", "deviance", "null.deviance",
+expect_identical(fit_names(f), sort(c("coefficients", "rank", "cov.unscaled", "tol", "deviance", "null.deviance",
     "aic", "iter", "converged", "boundary", "df.residual", "df.null", "nobs", "rows", "pearson", "zero_weights",
     "family", "intercept", "compressed", "patterns", "control", "spec", "method", "data", "na.action", "call",
     "terms", "formula", "contrasts", "xlevels", "offset_call", "env")))

@@ -7,29 +7,6 @@
 ##
 ## Tests: test_kernels.R (in memory and remote, against the generic code).
 
-## The residual and explained sums of squares of a least squares fit, from
-## the response z, the fitted values f and the weights w (NULL for none):
-## rss = sum(w r^2) with r = z - f (0 for rows with zero weight, whose
-## squares can overflow), mss = sum(w (f - fbar)^2) with fbar the weighted
-## mean of f with an intercept, sum(w f^2) without one. c(rss, mss).
-xf_c_ls_sums <- function(z, f, w, intercept) {
-    if (xf_plain(z) && xf_plain(f) && (is.null(w) || xf_plain(w))) {
-        ## (the kernel checks the lengths: one value per row)
-        return(.Call(C_xf_ls_sums, z, f, w, isTRUE(intercept)))
-    }
-    ww <- if (is.null(w)) 1 else w
-    wsq <- function(v) if (is.null(w)) v^2 else col_ifelse(w > 0, w * v^2, 0)
-    r <- z - f
-    rss <- xf_sum(wsq(r))
-    mss <- if (intercept) {
-        fbar <- if (is.null(w)) xf_c_mean(f) else xf_sum(w * f) / xf_sum(w)
-        xf_sum(ww * (f - fbar)^2)
-    } else {
-        xf_sum(ww * f^2)
-    }
-    c(rss, mss)
-}
-
 ## The working weights and responses of an iteration of iteratively
 ## reweighted least squares, with the checks of glm.fit(), in one call: in
 ## memory one pass in C over plain double vectors, remotely SQL expressions
@@ -55,26 +32,26 @@ xf_c_irls_working <- function(W, eta, mu, y, off, v, me, table = FALSE) {
         return(.Call(C_xf_glm_working, W, eta, mu, y, off, v, me))
     }
     good <- (W > 0) & (me != 0)
-    wz <- xf_freeze(xf_cbind(col_ifelse(good, W * me * me / v, 0),
-                               col_ifelse(good, (eta - off) + (y - mu) / me, 0)),
-                     table = isTRUE(table))
-    w2 <- xf_col(wz, 1L)
-    z <- xf_col(wz, 2L)
-    s <- xf_c_sums(xf_count((W > 0) & !xf_present(v)), xf_count((W > 0) & v == 0),
-                  xf_count((W > 0) & !xf_present(me)), xf_count(good),
-                  xf_count(is.finite(w2) & is.finite(z), negate = TRUE))
+    wz <- col_compute(cbind(col_ifelse(good, W * me * me / v, 0), col_ifelse(good, (eta - off) + (y - mu) / me, 0),
+                            deparse.level = 0),
+                      table = isTRUE(table))
+    w2 <- wz[, 1L]
+    z <- wz[, 2L]
+    s <- xf_sums(xf_count((W > 0) & is.na(v)), xf_count((W > 0) & v == 0),
+                 xf_count((W > 0) & is.na(me)), xf_count(good),
+                 xf_count(is.finite(w2) & is.finite(z), negate = TRUE))
     list(w2, z, s)
 }
 
 ## The deviance residuals of poisson(): 2 w (y log(y / m) - (y - m)) where
 ## y > 0, 2 m w elsewhere (`positive`: m > 0 by construction, so that the
-## logarithm, reached only for y > 0, takes the fast ln of xf_log_positive()).
+## logarithm, reached only for y > 0, takes the fast ln of col_math()).
 xf_c_poisson_dev <- function(y, m, w, positive = FALSE) {
     if (xf_plain(y) && xf_plain(m) && xf_plain(w)) {
         ## (the kernel checks the lengths: 1 or the longest)
         return(.Call(C_xf_poisson_dev, y, m, w))
     }
-    lg <- if (positive) xf_log_positive else log
+    lg <- if (positive) function(x) col_math(x, "log_positive") else log
     col_ifelse(y > 0, 2 * w * (y * lg(y / m) - (y - m)), 2 * m * w)
 }
 
@@ -126,6 +103,7 @@ xf_c_fe_resid <- function(z, xb, w, fe, codes) {
     }
     e <- z - xf_c_fe_add(xb, fe, codes)
     we <- if (is.null(w)) e else w * e
+    if (!length(codes)) return(list(we, list(), xf_sums(we * e)))
     gs <- group_sums(we, codes, total = we * e)
     list(we, gs$groups, gs$total)
 }
@@ -140,21 +118,10 @@ xf_p_groupcount <- function(group, n = NULL) {
 
 ## Sums and lookups built on the primitives of 'xtx'.
 
-## The mean of a column (in memory as mean() computes it).
-xf_c_mean <- function(x) if (xf_is_column(x)) xf_sum(x) / NROW(x) else mean(x)
-
 xf_c_lookup_flags <- function(flags, key) {
     if (xf_plain_codes(key)) return(lapply(seq_len(ncol(flags)), function(j) flags[, j][key$codes]))
     storage.mode(flags) <- "double"
     lk <- group_lookup(flags, key)
-    lapply(seq_len(ncol(flags)), function(j) xf_col(lk, j) == 1)
-}
-
-## Sums over rows of several columns (vectors or numbers in memory; one
-## query remotely): a number per argument.
-xf_c_sums <- function(...) {
-    a <- list(...)
-    if (any(vapply(a, xf_is_column, NA))) return(unname(col_sums(...)))
-    vapply(a, function(v) sum(v), 0)
+    lapply(seq_len(ncol(flags)), function(j) lk[, j] == 1)
 }
 

@@ -1,7 +1,7 @@
-# lm_xtx() on designs with numeric variables far from zero: qr() of xtx
-# factors the X'X of the centered design, so that vcov() keeps the
-# accuracy of lm() on badly conditioned designs (the factorization itself
-# is tested in xtx).
+# lm_xtx() on designs with numeric variables far from zero: the fit is
+# computed on the design with those variables centered, so that the
+# coefficients and vcov() keep the accuracy of lm() on badly conditioned
+# designs.
 source("helpers.R")
 library(xtx)
 library(xtx.fit)
@@ -39,6 +39,27 @@ check_fit <- function(f, l, info, tol = 1e-7) {
     expect_true(same(summary(f)$r.squared, summary(l)$r.squared, tol), info = paste(info, "R2"))
 }
 
+# An interaction of two variables far from zero (xb:xs, both near 1e7) is a
+# column that lm() drops as aliased: its rule compares the norm of the
+# column's residual with the norm of the column, and both offsets are in
+# the second. The fits decide on the centered design, where the interaction
+# is a column like any other, and keep it. Their reference is then lm() on
+# the variables centered by hand: the same column space, so the same
+# fitted values, sigma and degrees of freedom (not the same coefficients).
+check_space <- function(f, l, info, tol = 1e-7) {
+    expect_identical(sum(is.na(coef(f))), sum(is.na(coef(l))), info = paste(info, "aliased"))
+    expect_true(same(sigma(f), sigma(l), tol), info = paste(info, "sigma"))
+    expect_identical(df.residual(f), df.residual(l), info = paste(info, "df"))
+    expect_true(same(summary(f)$r.squared, summary(l)$r.squared, tol), info = paste(info, "R2"))
+    expect_true(same(fitted(f), fitted(l), 1e-6), info = paste(info, "fitted"))
+    ## (the fitted values of the coefficients are those of the fit: its
+    ## residual sum of squares is that of its residuals)
+    expect_true(same(sum(residuals(f)^2 * (f$data$weights %||% 1)), f$rss, 1e-6), info = paste(info, "rss"))
+}
+d$xb0 <- d$xb - 1e7
+d$xs0 <- d$xs - 1e7
+centered <- list("y ~ xb * xs" = y ~ xb0 * xs0, "y ~ xb * xs + xt + f1" = y ~ xb0 * xs0 + xt + f1)
+
 formulas <- list(
     y ~ xd + f1 + f2,
     y ~ xd7 + f1,
@@ -57,8 +78,13 @@ formulas <- list(
 for (fo in formulas) {
     for (wt in c(FALSE, TRUE)) {
         info <- paste(deparse(fo), if (wt) "weighted" else "")
-        l <- if (wt) lm(fo, d, weights = w) else lm(fo, d)
         f <- if (wt) lm_xtx(fo, d, weights = w) else lm_xtx(fo, d)
+        ref <- centered[[deparse(fo)]]
+        if (!is.null(ref)) {
+            check_space(f, if (wt) lm(ref, d, weights = w) else lm(ref, d), info)
+            next
+        }
+        l <- if (wt) lm(fo, d, weights = w) else lm(fo, d)
         check_fit(f, l, info)
     }
 }
@@ -74,12 +100,19 @@ for (fo in list(y ~ f + x + I(x^2), y ~ f * log(x) + x)) {
 
 # (design.matrix#r6g7) designs whose shifted design is X T on every row:
 # centered, and the fits as lm()
-for (fo in list(y ~ f + x + I(x^2), y ~ f * log(x) + x, y ~ I(x^2) + f, y ~ log(x) * I(x^2))) {
+for (fo in list(y ~ f + x + I(x^2), y ~ f * log(x) + x, y ~ I(x^2) + f)) {
     info <- paste(deparse(fo), "X T")
     check_fit(lm_xtx(fo, dc), lm(fo, dc), info)
     dw <- transform(dc, w = runif(nrow(dc), 0.5, 2))
     check_fit(lm_xtx(fo, dw, weights = w), lm(fo, dw, weights = w), paste(info, "weighted"))
 }
+# (an interaction that lm() drops and the fits keep: see check_space())
+dc$lx0 <- log(dc$x) - mean(log(dc$x))
+dc$xq0 <- dc$x^2 - mean(dc$x^2)
+check_space(lm_xtx(y ~ log(x) * I(x^2), dc), lm(y ~ lx0 * xq0, dc), "log(x) * I(x^2) X T")
+dw <- transform(dc, w = runif(nrow(dc), 0.5, 2))
+check_space(lm_xtx(y ~ log(x) * I(x^2), dw, weights = w), lm(y ~ lx0 * xq0, dw, weights = w),
+            "log(x) * I(x^2) X T weighted")
 # with fixed effects: centered as well, coefficients and covariance as
 # lm() with the FE as dummies (the intercept and f absorbed)
 dc$g <- sample(40, nrow(dc), TRUE)
@@ -97,9 +130,23 @@ for (fo in list(y ~ x + I(x^2) | f, y ~ log(x) + I(x^2) | f + g, y ~ I(x^2) | g)
     expect_true(same(vcov(a), Vl, 1e-7), info = paste(info, "vcov"))
 }
 
-# glm_xtx() (gaussian) takes the same factorization
-l <- glm(y ~ xb * xs + f1, data = d)
+# coefficients mapped back from the centered design reproduce the fit: with
+# an interaction of two variables far from zero the transform has entries
+# near 1e14 and near 1e7, and every one must be exact (xtx: design_center())
+dn <- d[stats::complete.cases(d), ]
+for (i in 1:3) {
+    a <- lm_xtx(y ~ xb * xs | f2, dn)
+    expect_true(same(sum(residuals(a)^2), a$rss, 1e-6), info = "FE residuals of the mapped coefficients")
+}
+
+# glm_xtx() (gaussian) is centered too: the interaction is kept
+l <- glm(y ~ xb0 * xs0 + f1, data = d)
 g <- glm_xtx(y ~ xb * xs + f1, data = d)
+expect_false(anyNA(coef(g)), info = "glm aliased")
+expect_true(same(deviance(g), deviance(l)), info = "glm deviance")
+expect_true(same(fitted(g), fitted(l), 1e-6), info = "glm fitted")
+l <- glm(y ~ xs * f2 + f1, data = d)
+g <- glm_xtx(y ~ xs * f2 + f1, data = d)
 expect_true(same(coef(g), coef(l)), info = "glm coef")
 expect_true(same(vcov(g), vcov(l)), info = "glm vcov")
 

@@ -369,12 +369,10 @@ expect_true(anyNA(coef(b)))
 expect_equal(predict(b), fitted(b))
 expect_equal(predict(b), predict(a))
 
-# compressed sums that overflow fall back to the fit on the rows
+# moments that overflow are an error (the fits are computed from X'WX: there
+# is no dense fallback)
 dov <- data.frame(x = rep(2^-300, 4), y = rep(2^450, 4))
-fo <- lm_xtx(y ~ x - 1, dov, weights = rep(2^600, 4), compress = TRUE)
-expect_false(fo$compressed)
-expect_true(is.finite(coef(fo)))
-expect_equal(unname(coef(fo)), 2^750)
+expect_error(lm_xtx(y ~ x - 1, dov, weights = rep(2^600, 4), compress = TRUE), "NA/NaN/Inf in 'x'")
 
 ## a fit on a data frame with a factor (formerly in xtx's test_alloc.R)
 d <- data.frame(y = rnorm(20), g = factor(rep(c("p", "q"), 10)))

@@ -50,8 +50,8 @@ xf_problem <- function(call, env, formula, data = NULL, contrasts = NULL, dots =
                        fe = NULL, cluster = NULL, frame = NULL) {
     design <- inherits(formula, "xtx_matrix")
     P <- if (design) {
-        xf_problem_design(xf_frame_arg(call, frame, "y"), xf_frame_arg(call, frame, "weights"),
-                          xf_frame_arg(call, frame, "offset"), formula, family)
+        xf_problem_design(formula, xf_frame_arg(call, frame, "y"), xf_frame_arg(call, frame, "weights"),
+                          xf_frame_arg(call, frame, "offset"), family)
     } else if (xf_is_remote_data(data)) {
         xf_problem_remote(call, env, formula, data, contrasts, dots, family, fe, cluster)
     } else {
@@ -61,16 +61,15 @@ xf_problem <- function(call, env, formula, data = NULL, contrasts = NULL, dots =
     P$design <- design
     if (!design) P$offset_call <- call$offset
     if (!is.null(fe)) P$keys <- xf_fe_keys(P$x, fe, cluster, P$frame)
-    ## the columns of the rows, in the place of what each source returned
+    ## the columns of the rows, from the response, weights and offset that
+    ## every source returns in one form
+    r <- xf_response(P$response, family)
     P$cols <- if (is.null(family)) {
-        list(y = P$y, w = P$w, off = P$off)
-    } else if (inherits(P$x, "xtx_remote")) {
-        xf_glm_cols(P$y, P$resp$a, P$resp$b, if (is.null(P$w)) col_const(P$x, 1) else P$w, P$off, family,
-                    P$resp$cbind, weighted = !is.null(P$w))
+        list(y = r$y, w = P$w, off = P$off)
     } else {
-        xf_glm_mem_cols(P$y, P$w, P$off, family)
+        xf_glm_cols(r$y, r$a, r$b, P$w %||% col_const(P$x, 1), P$off, family, r$cbind, weighted = !is.null(P$w))
     }
-    P[c("y", "w", "off", "resp")] <- NULL
+    P[c("response", "w", "off")] <- NULL
     ## (on a design no rows are dropped: missing values are errors)
     if (design && !is.null(family)) xf_glm_check_design(P$cols)
     P$fe <- fe
@@ -89,13 +88,12 @@ xf_frame_arg <- function(call, frame, nm) {
 ## A design matrix and the vectors `y`, `weights` and `offset` (as lm.fit()
 ## and glm.fit() take them; for a GLM, `y` as glm() takes the response: a
 ## factor, a two-column matrix).
-xf_problem_design <- function(y, weights, offset, x, family) {
+xf_problem_design <- function(x, y, weights, offset, family) {
     checkmate::assert_class(x, "xtx_matrix")
     n <- nrow(x)
     if (is.null(family)) {
         if (is.matrix(y) && ncol(y) == 1L) y <- drop(y)
         checkmate::assert_numeric(y, len = n)
-        y <- as.double(y)
     } else {
         if (is.null(y)) stop("Give the response as `y`.", call. = FALSE)
         if (NROW(y) != n) stop(sprintf("The response must have %d values.", n), call. = FALSE)
@@ -103,46 +101,47 @@ xf_problem_design <- function(y, weights, offset, x, family) {
     if (!is.null(weights)) checkmate::assert_numeric(weights, len = n)
     if (!is.null(offset)) checkmate::assert_numeric(offset, len = n)
     tt <- x$training_terms
-    list(x = x, y = y, w = weights, off = offset, exclude = FALSE, nall = n,
+    list(x = x, response = xf_response_memory(y), w = if (!is.null(weights)) as.double(weights),
+         off = if (!is.null(offset)) as.double(offset), exclude = FALSE, nall = n,
          intercept = if (!is.null(tt)) attr(tt, "intercept") > 0L else "(Intercept)" %in% colnames(x))
 }
 
 ## In memory: the model frame (with the FE and cluster variables, so that
-## rows with a missing value in any of them are dropped), its terms (of
-## the main terms with FE), response (a linear model's as lm() takes it; a
-## GLM's as in the frame: a vector, factor or matrix), weights, offset
+## rows with a missing value in any of them are dropped), its terms,
+## response (as in the frame: a vector, factor or matrix), weights, offset
 ## (offset() terms and the `offset` argument) and the design (with the
 ## frame's predvars).
 xf_problem_memory <- function(call, env, formula, contrasts, family, fe, cluster) {
     mf <- call[c(1L, match(c("formula", "data", "subset", "weights", "na.action", "offset"), names(call), 0L))]
-    if (!is.null(fe)) {
-        aug <- xf_fe_augment(formula, unique(c(unlist(fe, use.names = FALSE), cluster)))
-        environment(aug) <- environment(formula)
-        mf$formula <- aug
-    }
+    ## (with FE, the formula of the main terms; the FE and cluster variables
+    ## are extra variables of the frame, which model.frame() keeps, as the
+    ## remote frame takes them)
+    if (!is.null(fe)) mf$formula <- formula
+    vars <- unique(c(unlist(fe, use.names = FALSE), cluster))
+    for (i in seq_along(vars)) mf[[paste0(".xf", i)]] <- as.name(vars[i])
     mf$drop.unused.levels <- TRUE
     mf[[1L]] <- quote(xtx::design_frame)
     mf <- eval(mf, env)
+    ## named by their variable (one that the model has already is dropped)
+    ex <- match(sprintf("(.xf%d)", seq_along(vars)), names(mf))
+    dup <- vars %in% names(mf)
+    names(mf)[ex] <- vars
+    if (any(dup)) mf[ex[dup]] <- NULL
     mt <- attr(mf, "terms")
-    if (!is.null(fe)) mt <- xf_fe_main_terms(mt, formula)
-    if (attr(attr(mf, "terms"), "response") == 0L) stop("The formula has no response.", call. = FALSE)
-    if (is.null(family)) {
-        y <- xf_fit_response(mf)
-        if (is.matrix(y)) stop("Multivariate responses are not supported.", call. = FALSE)
-    } else {
-        y <- mf[[1L]]
-    }
+    if (attr(mt, "response") == 0L) stop("The formula has no response.", call. = FALSE)
+    resp <- xf_response_memory(mf[[1L]])
+    if (is.null(family)) xf_response_check(resp, NULL)
     w <- as.vector(stats::model.weights(mf))
     if (!is.null(w) && !is.numeric(w)) stop("'weights' must be a numeric vector", call. = FALSE)
     ## (weights with several columns: the same error remotely)
     if (!is.null(w) && length(w) != nrow(mf)) stop(xf_scale_length_msg(nrow(mf)), call. = FALSE)
     off <- as.vector(stats::model.offset(mf))
-    if (!is.null(off)) xf_offset_length(length(off), NROW(y))
+    if (!is.null(off)) xf_offset_length(length(off), nrow(mf))
     ## (doubles: what the kernels read without a copy)
     if (!is.null(w) && !is.double(w)) w <- as.double(w)
     if (!is.null(off) && !is.double(off)) off <- as.double(off)
     X <- design_matrix(mt, mf, contrasts.arg = contrasts)
-    list(x = X, y = y, w = w, off = off, frame = mf, na.action = attr(mf, "na.action"), exclude = FALSE,
+    list(x = X, response = resp, w = w, off = off, frame = mf, na.action = attr(mf, "na.action"), exclude = FALSE,
          rows = seq_len(nrow(mf)), nall = nrow(mf), terms = mt, formula = stats::formula(mt),
          contrasts = X$contrasts, xlevels = stats::.getXlevels(mt, mf), env = environment(mt),
          intercept = attr(mt, "intercept") > 0L)
@@ -154,28 +153,6 @@ xf_offset_length <- function(noff, n) {
         stop(gettextf("number of offsets is %d, should equal %d (number of observations)", noff, n), call. = FALSE)
 }
 
-## The terms of the main formula of an FE fit, from those of its model
-## frame (which has the FE and cluster variables too).
-xf_fe_main_terms <- function(mt_aug, main) {
-    labs <- attr(mt_aug, "term.labels")
-    drop <- which(!labs %in% attr(stats::terms(main), "term.labels"))
-    mt <- if (!length(drop)) {
-        mt_aug
-    } else if (length(drop) < length(labs)) {
-        stats::drop.terms(mt_aug, drop, keep.response = TRUE)
-    } else {
-        ## no main term left: a formula with the response, offset() terms
-        ## and the intercept
-        tt <- stats::terms(main)
-        nv <- length(attr(tt, "variables"))
-        attr(tt, "predvars") <- attr(mt_aug, "predvars")[seq_len(nv)]
-        attr(tt, "dataClasses") <- attr(mt_aug, "dataClasses")[seq_len(nv - 1L)]
-        tt
-    }
-    environment(mt) <- environment(main)
-    mt
-}
-
 ## Remotely: the remote frame of the model (the remote path of
 ## xtx::design_frame()): the remote design of the right-hand side, and the
 ## response, weights, offset and subset (linear models) as
@@ -183,7 +160,7 @@ xf_fe_main_terms <- function(mt_aug, main) {
 ## response, weights and offset are present, as the model frame in memory.
 ## The frame returns the response whatever its type (a factor, the columns
 ## of cbind(a, b)): what a fit makes of it is decided here
-## (xf_remote_response()). The errors are those of the in-memory path, in
+## (xf_response()). The errors are those of the in-memory path, in
 ## its order: a formula without a response and a linear model with
 ## several (seen on the formula, before the frame); in the frame, the types
 ## of the columns given as weights and offset, before their SQL
@@ -215,25 +192,24 @@ xf_problem_remote <- function(call, env, formula, source, contrasts, dots, famil
     D <- fr$x
     tt <- fr$terms
     if (attr(tt, "response") == 0L) stop("The formula has no response.", call. = FALSE)
-    if (is.null(family)) xf_remote_response_check(fr$response, family)
+    if (is.null(family)) xf_response_check(fr$response, NULL)
     ## weights or an offset with several columns: the errors of the
     ## in-memory path, with the number of rows used
     if (fr$ncol[["weights"]] > 1L) stop(xf_scale_length_msg(D$n), call. = FALSE)
     if (fr$ncol[["offset"]] > 1L) xf_offset_length(fr$ncol[["offset"]] * D$n, D$n)
-    resp <- xf_remote_response(fr$response, family)
-    list(x = D, y = resp$y, w = fr$weights, off = fr$offset, resp = resp[c("a", "b", "cbind")],
+    list(x = D, response = fr$response, w = fr$weights, off = fr$offset,
          na.action = NULL, exclude = fr$na.action == "exclude", rows = NULL, nall = D$n,
          terms = tt, formula = formula, contrasts = fr$contrasts,
          xlevels = fr$xlevels, env = environment(formula) %||% env, intercept = attr(tt, "intercept") > 0L)
 }
 
-## The response of a remote frame (`resp`: the `response` of
-## xtx::design_frame() on remote data, or of xtx::design_resolve()), which
-## has any type, checked for a fit: a linear model (`k` NULL) takes a
-## numeric or logical response of one column; a GLM also a factor (with a
-## binomial family) or cbind() of two columns. The messages are those of
-## the in-memory path (xf_fit_response(), xf_glm_mem_cols()).
-xf_remote_response_check <- function(resp, k) {
+## The response of a source, in the form xtx::design_frame() returns that of
+## remote data (`resp`: list(kind, ncol, ...); in memory,
+## xf_response_memory()), which has any type, checked for a fit: a linear
+## model (`k` NULL) takes a numeric or logical response of one column; a GLM
+## also a factor (with a binomial family) or two columns. One set of
+## messages for every source.
+xf_response_check <- function(resp, k) {
     num <- resp$kind %in% c("numeric", "logical")
     if (is.null(k)) {
         ## (cbind() of a factor column: its codes, as in memory)
@@ -256,45 +232,45 @@ xf_remote_response_check <- function(resp, k) {
     invisible()
 }
 
-## The response of a remote frame as the columns of a fit: list(y, a, b,
-## cbind). A character or factor response is 0 for the first level of the
-## rows used, 1 for the others (as glm() takes a factor); the columns of
-## cbind(a, b) are `a` and `b`.
-xf_remote_response <- function(resp, k) {
-    xf_remote_response_check(resp, k)
+## The response of a source as the columns of a fit: list(y, a, b, cbind).
+## A character or factor response is 0 for its first level, 1 for the others
+## (as glm() takes a factor); the two columns of a matrix response are `a`
+## and `b`.
+xf_response <- function(resp, k) {
+    xf_response_check(resp, k)
     if (resp$kind == "matrix" && is.null(k)) return(list(y = resp$cols[[1L]], cbind = FALSE))
     if (resp$kind == "matrix") return(list(a = resp$cols[[1L]], b = resp$cols[[2L]], cbind = TRUE))
     list(y = if (resp$kind == "factor") col_ifelse(resp$y == resp$levels[1L], 0, 1) else resp$y, cbind = FALSE)
 }
 
 
-## The response of a model frame, as model.response(mf, "numeric") but
-## without names: on a large frame, turning compact row names into a
-## character vector costs more than the fit.
-xf_fit_response <- function(mf) {
-    if (attr(attr(mf, "terms"), "response") == 0L) return(NULL)
-    v <- mf[[1L]]
-    if (!is.numeric(v) && !is.logical(v))
-        stop("The response must be numeric.", call. = FALSE)
-    if (is.null(dim(v))) {
-        ## (no copy of a plain double vector)
+## The response of a model frame, or the one given with a design (a vector,
+## a factor or character vector, or a matrix), in the form
+## xtx::design_frame() returns that of remote data: list(kind, ncol, and `y`,
+## `levels` or `cols`), with plain double vectors as columns. Not
+## model.response(): on a large frame, turning compact row names into a
+## character vector costs more than the fit; a plain double vector is not
+## copied.
+xf_response_memory <- function(Y) {
+    plain <- function(v) {
         if (!is.null(attributes(v))) attributes(v) <- NULL
         if (!is.double(v)) storage.mode(v) <- "double"
-    } else if (ncol(v) == 1L) {
-        v <- as.double(v)
+        v
     }
-    v
+    if (length(dim(Y)) == 1L) dim(Y) <- NULL
+    if (is.matrix(Y) && ncol(Y) == 1L) Y <- Y[, 1L]
+    num <- is.numeric(Y) || is.logical(Y)
+    if (is.matrix(Y)) {
+        if (!num) return(list(kind = "other", ncol = ncol(Y)))
+        return(list(kind = "matrix", ncol = ncol(Y), cols = list(as.double(Y[, 1L]), as.double(Y[, 2L]))))
+    }
+    ## (a character response is a factor, as remotely)
+    if (is.character(Y)) Y <- factor(Y)
+    if (is.factor(Y)) return(list(kind = "factor", ncol = 1L, y = Y, levels = levels(Y)))
+    if (!num) return(list(kind = "other", ncol = 1L))
+    list(kind = "numeric", ncol = 1L, y = plain(Y))
 }
 
-
-## The formula with variables added as terms (FE and cluster variables, for
-## the model frame and the rows used).
-xf_fe_augment <- function(main, vars) {
-    rhs <- main[[length(main)]]
-    for (v in vars) rhs <- call("+", rhs, as.name(v))
-    main[[length(main)]] <- rhs
-    main
-}
 
 ## The keys of the FE (and of the clusters, when they are not an FE): the
 ## values of their variables over the rows of x (from `data` in memory).
@@ -355,38 +331,13 @@ xf_glm_cols <- function(y, a, b, w, off, k, cb, weighted) {
     list(y = y, w = w, n = nt, off = off, cbind = cb, a = a, b = b, weighted = weighted || cb, y0 = y0)
 }
 
-## The response of a model frame in memory (a vector, a factor or character
-## vector, or a two-column matrix) as columns.
-xf_glm_mem_cols <- function(Y, w, off, k) {
-    if (length(dim(Y)) == 1L) dim(Y) <- NULL
-    if (is.matrix(Y) && ncol(Y) == 1L) Y <- Y[, 1L]
-    n <- NROW(Y)
-    weighted <- !is.null(w)
-    w <- if (is.null(w)) rep.int(1, n) else as.double(w)
-    off <- if (!is.null(off)) as.double(off)
-    if (is.matrix(Y)) {
-        if (ncol(Y) != 2L) stop("A two-column response needs two columns (successes and failures).", call. = FALSE)
-        return(xf_glm_cols(NULL, as.double(Y[, 1L]), as.double(Y[, 2L]), w, off, k, TRUE, weighted))
-    }
-    ## a character response is a factor, as remotely
-    if (is.character(Y)) Y <- factor(Y)
-    if (is.factor(Y)) {
-        if (!k$binomial) stop("A factor response needs a binomial family.", call. = FALSE)
-        Y <- Y != levels(Y)[1L]
-    }
-    if (!is.numeric(Y) && !is.logical(Y)) stop("The response must be numeric, logical or a factor.", call. = FALSE)
-    y <- as.double(Y)
-    attributes(y) <- NULL
-    xf_glm_cols(y, NULL, NULL, w, off, k, FALSE, weighted)
-}
-
 ## The checks of a fit on a design (no rows dropped): no missing response
 ## or weight, a finite offset.
 xf_glm_check_design <- function(cols) {
     y <- if (cols$cbind) cols$a + cols$b else cols$y0
-    s <- xf_c_sums(xf_count(xf_present(y), negate = TRUE),
-                  if (cols$weighted && !cols$cbind) xf_count(xf_present(cols$w), negate = TRUE) else 0,
-                  if (!is.null(cols$off)) xf_count(is.finite(cols$off), negate = TRUE) else 0)
+    s <- xf_sums(xf_count(is.na(y)),
+                 if (cols$weighted && !cols$cbind) xf_count(is.na(cols$w)) else 0,
+                 if (!is.null(cols$off)) xf_count(is.finite(cols$off), negate = TRUE) else 0)
     bad <- is.na(s) | s > 0
     if (bad[1L]) stop("NA/NaN/Inf in 'y'", call. = FALSE)
     if (bad[2L]) stop(xf_weights_msg, call. = FALSE)

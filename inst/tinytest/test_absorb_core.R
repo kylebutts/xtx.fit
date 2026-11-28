@@ -1,8 +1,7 @@
 # The pieces of the FE estimator (R/fe.R, design.matrix#6sq4): the
 # pivoted Cholesky kernel shared with qr() (pivoted_chol(): per-column
 # thresholds, tie mode, suspect band), the absorption operator
-# (xf_absorb(): project, effects, scores, solve) against dense dummies, the
-# refinement driver (xtx_refine()), and the un-centering helpers.
+# (xf_absorb(): project, effects, scores, solve) against dense dummies.
 source("helpers.R")
 library(xtx)
 library(xtx.fit)
@@ -149,27 +148,3 @@ for (w in list(NULL, d$w)) {
     expect_equal(fv, unname(drop(qr.fitted(qr(sw * Fd), sw * v) / sw)), tolerance = 1e-8, info = paste(info, "solve"))
 }
 
-# The refinement driver -----------------------------------------------------
-# (residual, correct, the caller's stopping rule; r: the residual the last
-# step started from)
-calls <- 0
-rf <- ns$xtx_refine(1, function(s) {
-    calls <<- calls + 1
-    s
-}, function(s, r) list(sol = s / 2), steps = 5, stop = function(step, r, it) it == 3)
-expect_identical(rf$sol, 1 / 8)
-expect_identical(rf$r, 1 / 4)
-expect_true(rf$stopped)
-expect_identical(calls, 3)
-rf <- ns$xtx_refine(1, identity, function(s, r) list(sol = s / 2), steps = 2)
-expect_identical(rf$sol, 1 / 4)
-expect_false(rf$stopped)
-expect_null(ns$xtx_refine(1, identity, function(s, r) list(sol = s), steps = 0)$r)
-# Un-centering helpers --------------------------------------------------------
-Tm <- diag(3)
-Tm[1, 2] <- 5
-expect_true(ns$xtx_uncenter_ok(Tm, c(1L, 2L), 3L))
-expect_false(ns$xtx_uncenter_ok(Tm, 2L, 1L))
-expect_true(ns$xtx_uncenter_ok(Tm, integer(0), 1:3))
-V <- crossprod(matrix(rnorm(9), 3))
-expect_equal(ns$xtx_uncenter_cov(Tm, V), Tm %*% V %*% t(Tm))

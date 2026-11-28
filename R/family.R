@@ -64,8 +64,9 @@ xf_glm_cf <- function(k) {
         logit = list(fun = function(m) log(m / (1 - m)), inv = xf_c_logit_inv, me = xf_c_logit_mu_eta),
         probit = {
             thr <- -stats::qnorm(eps)
-            list(fun = function(m) xf_qnorm(m), inv = function(e) xf_pnorm(xf_pmin(xf_pmax(e, -thr), thr)),
-                 me = function(e) xf_pmax(xf_dnorm(e), eps))
+            list(fun = function(m) col_math(m, "qnorm"),
+                 inv = function(e) col_math(xf_pmin(xf_pmax(e, -thr), thr), "pnorm"),
+                 me = function(e) xf_pmax(col_math(e, "dnorm"), eps))
         },
         cloglog = list(fun = function(m) log(-log(1 - m)),
                        inv = function(e) xf_pmax(xf_pmin((-expm1(-exp(e))), 1 - eps), eps),
@@ -76,7 +77,7 @@ xf_glm_cf <- function(k) {
         cauchit = {
             thr <- -stats::qcauchy(eps)
             list(fun = function(m) xf_c_qcauchy(m),
-                 inv = function(e) xf_pcauchy(xf_pmin(xf_pmax(e, -thr), thr)),
+                 inv = function(e) col_math(xf_pmin(xf_pmax(e, -thr), thr), "pcauchy"),
                  me = function(e) xf_pmax(1 / (pi * (1 + e * e)), eps))
         },
         inverse = list(fun = function(m) 1 / m, inv = function(e) 1 / e, me = function(e) -1 / (e * e),
@@ -89,9 +90,9 @@ xf_glm_cf <- function(k) {
                        mu = function(m) m, "mu^2" = function(m) m * m, "mu^3" = function(m) m^3)
     validmu <- switch(k$validmu, none = NULL,
                       unit = function(m) is.finite(m) & m > 0 & m < 1,
-                      unit_nf = function(m) xf_present(m) & m > 0 & m < 1,
+                      unit_nf = function(m) !is.na(m) & m > 0 & m < 1,
                       positive = function(m) is.finite(m) & m > 0,
-                      positive_nf = function(m) xf_present(m) & m > 0)
+                      positive_nf = function(m) !is.na(m) & m > 0)
     xlogx <- function(a, b) col_ifelse(a != 0, a * log(a / b), 0)
     dev <- switch(k$devk,
         gaussian = function(y, m, w) w * ((y - m)^2),
@@ -121,14 +122,12 @@ xf_glm_cf <- function(k) {
         ## (y is finite: xf_glm_checks(); fast clamps, see the links above)
         clamp = function(y, w, n, cb) xf_pmax(0.001, xf_pmin(0.999, y)))
     ## (never NA: each check starts with is.finite() or !is.na(), FALSE where
-    ## the value is missing; remotely flagged as never NULL, so that its
-    ## sums need no count of NULL values)
+    ## the value is missing)
     valid <- function(eta, mu) {
         a <- link$valid
         b <- validmu
         if (is.null(a) && is.null(b)) return(NULL)
-        v <- if (is.null(a)) b(mu) else if (is.null(b)) a(eta) else a(eta) & b(mu)
-        xf_c_notnull(v)
+        if (is.null(a)) b(mu) else if (is.null(b)) a(eta) else a(eta) & b(mu)
     }
     ## fitted values numerically at the boundary, for glm.fit()'s warnings
     ## (binomial: below 10 eps or above 1 - 10 eps; poisson: below 10 eps),
@@ -195,14 +194,6 @@ xf_column_family <- function(family) {
     c(k, cf)
 }
 
-## The column flagged as never NULL (remotely; the caller knows it is not).
-xf_c_notnull <- function(x) {
-    if (!xf_is_column(x)) return(x)
-    u <- unclass(x)
-    u$notnull <- rep(TRUE, length(u$sql))
-    structure(u, class = "xtx_column")
-}
-
 ## Functions of the logit and cauchit links and the binomial deviance on
 ## columns (in memory, those of R's family objects).
 
@@ -221,10 +212,10 @@ xf_c_logit_mu_eta <- function(e) {
 }
 
 ## (`positive`: mu is in (0, 1) by construction, so that the logarithms,
-## reached only for y in (0, 1], take the fast ln of xf_log_positive())
+## reached only for y in (0, 1], take the fast ln of col_math())
 xf_c_binomial_dev <- function(y, mu, w, positive = FALSE) {
     if (!xf_is_column(y) && !xf_is_column(mu) && !xf_is_column(w)) return(stats::binomial()$dev.resids(y, mu, w))
-    lg <- if (positive) xf_log_positive else log
+    lg <- if (positive) function(x) col_math(x, "log_positive") else log
     xlogx <- function(a, b) col_ifelse(a != 0, a * lg(a / b), 0)
     2 * w * (xlogx(y, mu) + xlogx(1 - y, 1 - mu))
 }

@@ -112,7 +112,7 @@ xf_fe_labels <- function(lv) {
 #'   iteratively, as `feols()` does. `fit$nsingletons` counts them.
 #' * Coefficients: the intercept is absorbed; a column collinear with the
 #'   FE or earlier columns is `NA` (fixest's rule: its residual variance is
-#'   below `tol` times its variance; `tol` defaults to `1e-10` with FE, as
+#'   below `tol` times its variance; `tol` defaults to `1e-10`, as
 #'   `collin.tol`). The residual variance comes from sums over rows; for a
 #'   column within rounding of that threshold (about `2e-12` times its sum
 #'   of squares) it is computed again from the data, one pass over the
@@ -171,11 +171,10 @@ NULL
 
 ## Entry point from lm_xtx(): `call` is its matched call, `env` its
 ## parent frame.
-xf_fe_lm <- function(call, env, formula, data, contrasts, tol, tol_missing, model, vcov, fixef.rm, dots) {
-    ## (arguments checked by lm_xtx(): checks.R)
-    ## aliasing: fixest's criterion (residual variance below tol times the
-    ## variance before the FE), with fixest's default collin.tol = 1e-10
-    if (tol_missing) tol <- 1e-10
+xf_fe_lm <- function(call, env, formula, data, contrasts, tol, model, vcov, fixef.rm, dots) {
+    ## (arguments checked by lm_xtx(): checks.R; aliasing: fixest's
+    ## criterion, residual variance below tol times the variance before the
+    ## FE, with fixest's default collin.tol = 1e-10)
     pf <- xf_fe_parse(formula)
     clv <- xf_fe_vcov_arg(vcov)
     fixef.rm <- xf_fe_rm_arg(fixef.rm)

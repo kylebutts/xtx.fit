@@ -65,6 +65,10 @@ if (requireNamespace("duckdb", quietly = TRUE)) {
 ## two-column response gives trials), in memory as remotely
 kp <- xf_column_family(poisson())
 kb <- xf_column_family(binomial())
-expect_false(nf$xf_glm_mem_cols(c(1, 2, 3), NULL, NULL, kp)$weighted)
-expect_true(nf$xf_glm_mem_cols(c(1, 2, 3), c(1, 1, 2), NULL, kp)$weighted)
-expect_true(nf$xf_glm_mem_cols(cbind(c(1, 2), c(0, 1)), NULL, NULL, kb)$weighted)
+mem_cols <- function(Y, w, k) {
+    r <- nf$xf_response(nf$xf_response_memory(Y), k)
+    nf$xf_glm_cols(r$y, r$a, r$b, if (is.null(w)) rep(1, NROW(Y)) else w, NULL, k, r$cbind, weighted = !is.null(w))
+}
+expect_false(mem_cols(c(1, 2, 3), NULL, kp)$weighted)
+expect_true(mem_cols(c(1, 2, 3), c(1, 1, 2), kp)$weighted)
+expect_true(mem_cols(cbind(c(1, 2), c(0, 1)), NULL, kb)$weighted)

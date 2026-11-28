@@ -81,7 +81,7 @@ means).}
 An object of class \code{c("xtx_glm", "xtx_fit")} (with fixed effects,
 \code{"xtx_glm_fe"} first): a list with, among others,
 \code{coefficients}, \code{deviance}, \code{null.deviance}, \code{aic}, \code{iter}, \code{converged},
-\code{boundary}, \code{df.residual}, \code{df.null}, \code{nobs}, \code{rank}, \code{pivot}, \code{R},
+\code{boundary}, \code{df.residual}, \code{df.null}, \code{nobs}, \code{rank}, \code{cov.unscaled},
 \code{family}, \code{compressed}, \code{patterns}, \code{rows}, \code{spec}, \code{call} and \code{terms}.
 }
 \description{
@@ -94,14 +94,15 @@ and a response \code{y} (like \code{\link[stats:glm.fit]{stats::glm.fit()}}), or
 \details{
 \strong{Method.} The iterations are those of \code{\link[=glm.fit]{glm.fit()}}: starting values
 from \code{family$initialize} or \code{start}, a weighted least squares problem at
-each iteration, solved with \link[xtx:design_qr]{qr()} on the scaled design
-(columns pivoted, and aliased columns detected, as in \code{glm.fit()}, with
-its tolerance \code{min(1e-7, epsilon / 1000)}), step halving when the
+each iteration, solved as \code{\link[=lm_xtx]{lm_xtx()}} solves it (the normal equations of
+the design with numeric variables centered, once for the fit; aliased
+columns by its rule, with tolerance \code{1e-9}), step halving when the
 deviance is not finite or the fitted values are invalid, the convergence
 rule \verb{|dev - dev_old| / (|dev| + 0.1) < epsilon}, and the same warnings
 (non-convergence, boundary, fitted probabilities numerically 0 or 1).
-The fit reaches the optimum of \code{glm()}, with the same aliased
-coefficients and degrees of freedom. Both stop within \code{epsilon} of it,
+The fit reaches the optimum of \code{glm()}, with the same degrees of freedom
+and the same aliased coefficients for columns that are exactly collinear
+(see \emph{Aliased columns} in \code{\link[=lm_xtx]{lm_xtx()}}). Both stop within \code{epsilon} of it,
 not at the same point: at the default \code{epsilon} coefficients agree to
 about \code{1e-4} standard errors, and to rounding as \code{epsilon} gets smaller.
 
@@ -175,9 +176,9 @@ in the formula, clustering by more than one variable, a design matrix
 as first argument.
 }
 
-\strong{What is kept.} As in \code{\link[=lm_xtx]{lm_xtx()}}: the coefficients, the factor \code{R}
-of the last weighted least squares problem (which gives the covariance
-matrix, as in \code{\link[=summary.glm]{summary.glm()}}), the deviances, AIC, degrees of freedom,
+\strong{What is kept.} As in \code{\link[=lm_xtx]{lm_xtx()}}: the coefficients, the unscaled
+covariance of the last weighted least squares problem (as in
+\code{\link[=summary.glm]{summary.glm()}}), the deviances, AIC, degrees of freedom,
 the number of iterations, and, with \code{model = TRUE}, the model frame and
 design, from which \code{\link[=residuals]{residuals()}}, \code{\link[=fitted]{fitted()}} and \code{\link[=predict]{predict()}} are
 recomputed.

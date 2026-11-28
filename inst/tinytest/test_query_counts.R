@@ -21,27 +21,27 @@ DBI::dbWriteTable(con, "d", d)
 nq <- function(expr) count_queries(expr)$count
 
 ## LM
-## The uncompressed, unweighted fit reuses the response sum of squares
-## from the QR scan.
+## The uncompressed fit takes its sums of squares from the scan of the
+## moments.
 expect_equal(nq(lm_xtx(y ~ x1 + f, con, table = "d", compress = FALSE)), 10L, info = "lm")
 expect_equal(nq(lm_xtx(y ~ xd + f, con, table = "d", compress = TRUE)), 9L, info = "lm compressed")
 expect_equal(nq(lm_xtx(y ~ xd + f, con, table = "d")), 11L, info = "lm auto")
 ## weighted LM (the checks of the weights and the sums over them: one
 ## statement)
-expect_equal(nq(lm_xtx(y ~ x1 + f, con, table = "d", weights = "w", compress = FALSE)), 12L,
+expect_equal(nq(lm_xtx(y ~ x1 + f, con, table = "d", weights = "w", compress = FALSE)), 10L,
              info = "weighted lm")
 expect_equal(nq(lm_xtx(y ~ xd + f, con, table = "d", weights = "w", compress = TRUE)), 10L,
              info = "weighted lm compressed")
-## GLM logit, probit
+## GLM logit, probit (centered once for the fit: one sample of the rows)
 ## (products and projections are nodes rendered by the queries that read
 ## them: no view per product, no statement per projection)
-expect_equal(nq(glm_xtx(yb ~ x1 + f, binomial, con, table = "d", compress = FALSE)), 27L,
+expect_equal(nq(glm_xtx(yb ~ x1 + f, binomial, con, table = "d", compress = FALSE)), 23L,
              info = "logit")
-expect_equal(nq(glm_xtx(yb ~ xd + f, binomial, con, table = "d", compress = TRUE)), 11L,
+expect_equal(nq(glm_xtx(yb ~ xd + f, binomial, con, table = "d", compress = TRUE)), 12L,
              info = "logit compressed")
-expect_equal(nq(glm_xtx(yb ~ x1 + f, binomial("probit"), con, table = "d", compress = FALSE)), 32L,
+expect_equal(nq(glm_xtx(yb ~ x1 + f, binomial("probit"), con, table = "d", compress = FALSE)), 28L,
              info = "probit")
-expect_equal(nq(glm_xtx(yb ~ xd + f, binomial("probit"), con, table = "d", compress = TRUE)), 16L,
+expect_equal(nq(glm_xtx(yb ~ xd + f, binomial("probit"), con, table = "d", compress = TRUE)), 17L,
              info = "probit compressed")
 ## Raw-key FE summaries and residual refinement.
 expect_equal(nq(lm_xtx(y ~ x1 + xd | a + b, con, table = "d")), 20L, info = "FE-LM")

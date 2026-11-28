@@ -33,11 +33,10 @@ offset, and factor levels are those of these rows, as in memory.
 
 The fit is the same algorithm as in memory, on remote primitives: with
 few design patterns it is compressed (see \emph{Compression} in \link[xtx:design_remote]{xtx::design_remote}); otherwise it
-runs \link[xtx:design_qr]{qr()} of the remote design (\verb{X'WX} in the database,
-columns judged with \code{\link[=lm]{lm()}}'s rule, suspect columns from products with
-the data), with the factor's values computed with numeric variables
-shifted when that is an exact transform of the design (so that \code{x + 1e7}
-keeps its accuracy). Coefficients, aliased columns, covariance, residual
+solves the normal equations of the remote design (\verb{X'WX} in the database,
+suspect columns judged from products with the data), with numeric
+variables shifted when that is an exact transform of the design (so that
+\code{x + 1e7} keeps its accuracy). Coefficients, covariance, residual
 standard error, degrees of freedom, \code{logLik()}, \code{AIC()}, \code{BIC()} and
 \code{summary()} are those of \code{\link[=lm]{lm()}} on the same rows, up to rounding.
 

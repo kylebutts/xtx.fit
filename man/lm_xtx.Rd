@@ -14,7 +14,7 @@ lm_xtx(
   offset,
   contrasts = NULL,
   compress = "auto",
-  tol = 1e-07,
+  tol = 1e-10,
   model = TRUE,
   y = NULL,
   vcov = "iid",
@@ -49,8 +49,8 @@ columns (see \link{remote_fits}).}
 \item{compress}{\code{"auto"}, \code{TRUE} or \code{FALSE}: fit on the sufficient
 statistics of rows that share a design pattern (see Details).}
 
-\item{tol}{The tolerance for detecting aliased columns, as in
-\code{\link[stats:lm.fit]{stats::lm.fit()}}.}
+\item{tol}{The tolerance for detecting aliased columns (see \emph{Aliased
+columns}).}
 
 \item{model}{Keep the model frame and its design matrix, for
 \code{\link[=residuals]{residuals()}}, \code{\link[=fitted]{fitted()}} and \code{\link[=model.frame]{model.frame()}}.}
@@ -87,8 +87,8 @@ estimable are \code{NA}, with a warning.}
 \value{
 An object of class \code{c("xtx_lm", "xtx_fit")} (with fixed effects,
 \code{"xtx_lm_fe"} first): a list with, among others,
-\code{coefficients}, \code{sigma}, \code{df.residual}, \code{nobs}, \code{rank}, \code{pivot}, \code{R}
-(the \code{p} by \code{p} factor of \link[xtx:design_qr]{xtx::design_qr}, columns in pivoted order),
+\code{coefficients}, \code{sigma}, \code{df.residual}, \code{nobs}, \code{rank}, \code{cov.unscaled}
+(the inverse of \verb{X'WX} on the columns kept, \code{NA} for aliased columns),
 \code{rss}, \code{compressed} (whether the fit was compressed) and \code{patterns}
 (the number of rows or patterns the fit was computed on), \code{spec} (the
 design specification), \code{call} and \code{terms}.
@@ -100,12 +100,25 @@ response \code{y} instead of a formula and data, it fits that design, like
 \code{\link[stats:lm.fit]{stats::lm.fit()}}.
 }
 \details{
-\strong{Method.} The fit uses \link[xtx:design_qr]{qr()} on the (weighted) design
-matrix: \code{R} is the Cholesky factor of \verb{X'WX}, computed from factor codes
-and numeric variables; columns are pivoted, and aliased columns detected,
-as in \code{\link[=lm]{lm()}} (same tolerance, same \code{NA} pattern in the coefficients); the
-coefficients are refined from the residuals. Results agree with those of
+\strong{Method.} The fit solves the normal equations from the moments \verb{X'WX}
+and \verb{X'Wy}, computed from factor codes and numeric variables, by a
+pivoted Cholesky factorization, on the design with numeric variables far
+from zero centered (an exact transform of the design, mapped back). It
+is the estimator of fits with fixed effects, with none to absorb, in
+memory and on remote data alike. When the design is badly conditioned,
+or the residual sum of squares would lose digits to cancellation, the
+coefficients are refined and the sums of squares computed from the
+residuals (one more pass over the rows). Results agree with those of
 \code{lm()} up to floating point rounding.
+
+\strong{Aliased columns.} Columns are taken in order; a column is aliased
+(its coefficient is \code{NA}) when its residual variance after the columns
+kept before it is below \code{tol} times its variance, the rule of fits with
+fixed effects (and of \code{\link[fixest:feols]{fixest::feols()}}). An exactly collinear column is
+aliased as in \code{lm()}. The rule differs from that of \code{lm()} for columns
+that are collinear only numerically: it is applied to the centered
+design, so an interaction of variables far from zero, which \code{lm()} drops
+because their offsets dominate its norm, is kept.
 
 \strong{Compression.} When many rows share a design pattern (the same factor
 levels and numeric values in every variable of the design), the fit only
@@ -122,7 +135,8 @@ search for patterns gives up as soon as that is exceeded; the search is
 skipped when the option \code{xtx.dedup} is \code{FALSE}. \code{compress = TRUE} always compresses (unless every row is distinct) and \code{FALSE} never
 does.
 
-\strong{What is kept.} The fit keeps the coefficients, the factor \code{R}, the
+\strong{What is kept.} The fit keeps the coefficients, their unscaled
+covariance, the
 residual and explained sums of squares, and the design specification,
 which \code{\link[=predict]{predict()}} applies to \code{newdata} with \code{design_matrix(spec, newdata)}. Per-row residuals and fitted values are not stored: with
 \code{model = TRUE} (the default, as in \code{\link[=lm]{lm()}}) the fit keeps the model frame
@@ -176,7 +190,7 @@ are dropped, as are rows with zero weight and, with \code{fixef.rm = "singleton"
 iteratively, as \code{feols()} does. \code{fit$nsingletons} counts them.
 \item Coefficients: the intercept is absorbed; a column collinear with the
 FE or earlier columns is \code{NA} (fixest's rule: its residual variance is
-below \code{tol} times its variance; \code{tol} defaults to \code{1e-10} with FE, as
+below \code{tol} times its variance; \code{tol} defaults to \code{1e-10}, as
 \code{collin.tol}). The residual variance comes from sums over rows; for a
 column within rounding of that threshold (about \code{2e-12} times its sum
 of squares) it is computed again from the data, one pass over the

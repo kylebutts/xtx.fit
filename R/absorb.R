@@ -1,5 +1,7 @@
 ## Absorbed fixed effects: the estimator of lm_xtx(y ~ x | fe1 + fe2) and of
-## the weighted least squares steps of glm_xtx() with fixed effects.
+## the weighted least squares steps of glm_xtx() with fixed effects. Fits
+## without fixed effects run on the same estimator (xf_fe_core()), with
+## none to absorb (xf_wls(), wls.R).
 ##
 ## Frisch-Waugh-Lovell on aggregates instead of demeaning. Model:
 ## y = X b + F a + e, weights w, F = [F_1 ... F_K] the dummies of K fixed
@@ -143,9 +145,12 @@ xf_fe_control <- function(solver = getOption("xtx.fe_solver", "auto"),
          dense_max = 1000L, center = isTRUE(center))
 }
 
-## The columns of a design that a fit with FE estimates: all but the
-## intercept, which the FE absorb.
-xf_xcols <- function(x) setdiff(seq_len(ncol(x)), which(colnames(x) == "(Intercept)"))
+## The columns of a design that a fit estimates: with FE all but the
+## intercept, which the FE absorb; without, all of them.
+xf_xcols <- function(x, fe = TRUE) {
+    if (!fe) return(seq_len(ncol(x)))
+    setdiff(seq_len(ncol(x)), which(colnames(x) == "(Intercept)"))
+}
 
 ## Component of each level of b in the bipartite graph of t(N_ab).
 xf_fe_components <- function(Nt) {
@@ -464,6 +469,26 @@ xf_absorb <- function(x, z, w, codes, opts, xcols = xf_xcols(x)) {
     G <- vapply(codes, function(g) g$G, 1L)
     px <- length(xcols)
     xi <- seq_len(px)
+    if (!length(codes)) {
+        ## no FE: nothing to absorb, the moments are those of the design
+        return(list(G = G, solve = function(B, warm = NULL) list(A = list()),
+                    project = function(M, warm = NULL) list(M = M, info = list(solver = "none", m = 0L)),
+                    effects = function(b, j = NULL) list(), update = function(fe, Ae, kp, delta) fe,
+                    cross = function(g, Ae) g,
+                    ## the variance of a column around the weighted mean when the
+                    ## design has an intercept (which is to these columns what an
+                    ## FE is), else its sum of squares; the intercept: its own
+                    variance = function(dxx, M) {
+                        ic <- match("(Intercept)", colnames(x)[xcols])
+                        if (is.na(ic)) return(dxx)
+                        v <- dxx - M[ic, xi]^2 / M[ic, ic]
+                        v[ic] <- dxx[ic]
+                        v
+                    },
+                    scores = function(we, cl) {
+                        list(U = design_group_sums(x, list(cl), w = we)[[1L]]$S[, xcols, drop = FALSE], nested = logical(0))
+                    }))
+    }
     pairs <- xf_fe_pairs(G)
     ## (with the crosstabs of the FE system: one or two passes in memory)
     fs <- design_group_sums(x, codes, w, extra = z, pairs = pairs)
@@ -491,7 +516,7 @@ xf_absorb <- function(x, z, w, codes, opts, xcols = xf_xcols(x)) {
         for (k in seq_along(B)) g <- g - drop(crossprod(B[[k]][, xi, drop = FALSE], Ae[[k]]))
         g
     }
-    variance <- function(dxx) dxx - colSums(B[[1L]])[xi]^2 / sum(nk[[1L]])
+    variance <- function(dxx, M) dxx - colSums(B[[1L]])[xi]^2 / sum(nk[[1L]])
     scores <- function(we, cl) {
         U <- design_group_sums(x, list(cl), w = we)[[1L]]$S[, xcols, drop = FALSE]
         ## an FE is nested in the clusters when each of its levels is in
@@ -517,11 +542,11 @@ xf_absorb <- function(x, z, w, codes, opts, xcols = xf_xcols(x)) {
 ## its weighted mean), `tss_within` (after the FE), `info` (solver details),
 ## `we` (the weighted residuals) and `absorb` (the operator).
 xf_fe_core <- function(x, cols, tol, opts, warm = NULL, resid_final = TRUE) {
-    xcols <- xf_xcols(x)
+    xcols <- xf_xcols(x, length(cols$codes) > 0L)
     px <- length(xcols)
     xi <- seq_len(px)
     n <- NROW(x)
-    mo <- xf_fe_moments(x, cols$z, cols$w, xcols, n)
+    mo <- xf_fe_moments(x, cols$z, cols$w, xcols, n, centered = length(cols$codes) > 0L)
     A <- xf_absorb(x, cols$z, cols$w, cols$codes, opts, xcols)
     pj <- A$project(mo$M, warm = if (!is.null(warm)) warm$Z)
     if (!is.null(warm)) {
@@ -530,24 +555,67 @@ xf_fe_core <- function(x, cols, tol, opts, warm = NULL, resid_final = TRUE) {
     }
     M <- pj$M
     dxx <- diag(mo$M)[xi]
-    scale <- A$variance(dxx)
+    scale <- A$variance(dxx, mo$M)
     su <- xf_fe_suspects(x, cols, A, xcols, M, scale, dxx, tol)
     pc <- xf_fe_pivchol(M[xi, xi, drop = FALSE], scale, tol, band = su$band, recheck = su$recheck)
     kp <- pc$keep
     b0 <- numeric(px)
     if (length(kp)) b0[kp] <- backsolve(pc$R, backsolve(pc$R, M[kp, px + 1L], transpose = TRUE))
-    rf <- xf_fe_refine(x, cols, A, xcols, pc, b0, A$effects(b0), opts, resid_final)
+    ## Without FE the moments are sums over the rows, not differences of
+    ## them: the solution of the normal equations is accurate to about
+    ## kappa^2 eps (kappa: the condition number of the kept columns scaled
+    ## to unit norm, on the centered design when that is the one fitted),
+    ## so that up to kappa^2 = 1e4 (1e-12) it needs no refinement, and its
+    ## residual sum of squares is z'Wz - b'h unless that cancels (below
+    ## 1e-6 of z'Wz). Then no pass over the rows is made. The rule is the
+    ## same in memory and remotely: what decides is the design.
+    rf <- NULL
+    if (!length(cols$codes) && isTRUE(opts$refine_auto) && (!length(kp) || xf_kappa2(pc$R) <= 1e4)) {
+        zz <- M[[px + 1L, px + 1L]]
+        rss_m <- zz - sum(b0[kp] * M[kp, px + 1L])
+        if (!resid_final || isTRUE(rss_m > 1e-6 * zz))
+            rf <- list(b = b0, fe = list(), r = list(rss = if (resid_final) rss_m else NA_real_, we = NULL),
+                       info = "moments")
+    }
+    ## (then the explained sum of squares is that of the moments too: b'h,
+    ## around the weighted mean of the fitted values with an intercept)
+    mss <- NULL
+    if (!is.null(rf) && resid_final) {
+        bh <- sum(b0[kp] * M[kp, px + 1L])
+        ic <- match("(Intercept)", colnames(x)[xcols])
+        mss <- if (is.na(ic)) bh else if (ic %in% kp) bh - sum(b0[kp] * M[ic, kp])^2 / M[[ic, ic]]
+    }
+    if (is.null(rf)) rf <- xf_fe_refine(x, cols, A, xcols, pc, b0, A$effects(b0), opts, resid_final)
     b <- rep(NA_real_, px)
     b[kp] <- rf$b[kp]
     bread <- matrix(NA_real_, px, px)
     if (length(kp)) bread[kp, kp] <- chol2inv(pc$R)
+    ## without FE, a basis of the null space of a rank deficient design, for
+    ## the predictions that are not estimable: an aliased column less its
+    ## projection on the kept ones
+    al <- setdiff(xi, kp)
+    nullspace <- NULL
+    if (!length(cols$codes) && length(al)) {
+        nullspace <- matrix(0, px, length(al))
+        nullspace[cbind(al, seq_along(al))] <- 1
+        if (length(kp))
+            nullspace[kp, ] <- -backsolve(pc$R, backsolve(pc$R, mo$M[kp, al, drop = FALSE], transpose = TRUE))
+    }
     dof <- xf_fe_dof(A$G, pj$info)
     out <- list(b = b, kp = kp, xcols = xcols, bread = bread, rss = rf$r$rss, fe = rf$fe,
                 rank = length(kp), G = A$G, fe_dof = dof$fe_dof, fe_dof_exact = dof$fe_dof_exact,
-                df.residual = n - length(kp) - dof$fe_dof, nobs = n, tss = mo$tss,
+                df.residual = n - length(kp) - dof$fe_dof, nobs = n, tss = mo$tss, yty = mo$M[[px + 1L, px + 1L]],
+                mss = mss, nullspace = nullspace,
                 tss_within = max(M[px + 1L, px + 1L], 0), info = c(pj$info, list(resid_pass = rf$info)),
                 we = rf$r$we, absorb = A)
     out
+}
+
+## kappa^2 of the columns of a triangular factor scaled to unit norm (an
+## estimate, from rcond()).
+xf_kappa2 <- function(R) {
+    k <- ncol(R)
+    (1 / rcond(R / rep(sqrt(colSums(R^2)), each = k), triangular = TRUE))^2
 }
 
 ## The suspect band of the pivoted Cholesky of a fit with FE (pivoted_chol()):
@@ -600,10 +668,12 @@ xf_fe_suspects <- function(x, cols, A, xcols, M, scale, dxx, tol) {
 }
 
 ## The moments of a fit with FE: M = [X z]'W[X z] on the columns xcols of
-## x and the response z (weights w, NULL for none; n rows), and the total
-## sum of squares of z around its weighted mean.
-xf_fe_moments <- function(x, z, w, xcols, n) {
-    mo <- design_moments(x, z, w, n)
+## x and the response z (weights w, NULL for none; n rows), and, with
+## `centered`, the total sum of squares of z around its weighted mean
+## (remotely one more scan: fits without FE take their sums of squares from
+## M).
+xf_fe_moments <- function(x, z, w, xcols, n, centered = TRUE) {
+    mo <- design_moments(x, z, w, n, centered = centered)
     xtx <- unname(mo$xtx)
     xty <- unname(mo$xty)[, 1L]
     if (!all(is.finite(xtx)) || !all(is.finite(xty))) stop("NA/NaN/Inf in 'x'", call. = FALSE)
@@ -626,7 +696,7 @@ xf_fe_residuals <- function(x, cols, xcols, b, fe) {
          rss = r[[3L]], we = drop(r[[1L]]))
 }
 
-## Iterative refinement of a fit with FE (xf_refine()): the normal
+## Iterative refinement of a fit with FE: the normal
 ## equations X'M e = 0 from residuals computed row by row correct the
 ## rounding of the one-pass aggregates. b, fe: the solution from the
 ## aggregates (b zero for aliased columns), pc its pivoted factor, A the
@@ -653,14 +723,17 @@ xf_fe_refine <- function(x, cols, A, xcols, pc, b, fe, opts, resid_final) {
         }
         list(sol = list(b = b, fe = A$update(s$fe, Ae, kp, delta)), Ae = Ae, delta = delta)
     }
-    stop <- function(step, r, it) {
-        it == opts$refine && isTRUE(opts$refine_auto) && xf_fe_negligible(r, step$Ae, step$delta, pc$R)
+    sol <- list(b = b, fe = fe)
+    r <- NULL
+    skip <- FALSE
+    for (it in seq_len(opts$refine)) {
+        r <- resid(sol)
+        step <- correct(sol, r)
+        sol <- step$sol
+        skip <- it == opts$refine && isTRUE(opts$refine_auto) && xf_fe_negligible(r, step$Ae, step$delta, pc$R)
     }
-    rf <- xf_refine(list(b = b, fe = fe), resid, correct, opts$refine, stop)
-    r <- if (rf$stopped) rf$r
-         else if (resid_final || opts$refine == 0L) resid(rf$sol)
-         else list(rss = NA_real_, we = NULL)
-    list(b = rf$sol$b, fe = rf$sol$fe, r = r, info = if (rf$stopped) "skipped" else "done")
+    if (!skip) r <- if (resid_final || opts$refine == 0L) resid(sol) else list(rss = NA_real_, we = NULL)
+    list(b = sol$b, fe = sol$fe, r = r, info = if (skip) "skipped" else "done")
 }
 
 ## Degrees of freedom of the FE (fixest: K.fixef = "nonnested", K.exact =
@@ -671,6 +744,7 @@ xf_fe_refine <- function(x, cols, A, xcols, pc, b, fe, opts, resid_final) {
 ## info: the solver details of the absorption.
 xf_fe_dof <- function(G, info) {
     nfe <- length(G)
+    if (nfe == 0L) return(list(fe_dof = 0L, fe_dof_exact = 0L))
     exact <- if (nfe == 1L) {
         G
     } else if (nfe == 2L || identical(info$solver, "dense")) {
@@ -721,20 +795,21 @@ xf_fe_uncenter <- function(est, center) {
     Tx <- Tm[xc, xc, drop = FALSE]
     kp <- est$kp
     al <- setdiff(seq_along(xc), kp)
-    if (!xf_uncenter_ok(Tx, kp, al)) return(NULL)
+    if (length(al) && length(kp) && any(Tx[al, kp] != 0)) return(NULL)
     bt <- est$b
     bt[is.na(bt)] <- 0
     b <- drop(Tx %*% bt)
     b[al] <- NA_real_
     est$b <- b
+    if (!is.null(est$nullspace)) est$nullspace <- Tx %*% est$nullspace
     if (length(kp)) {
         Tk <- Tx[kp, kp, drop = FALSE]
-        est$bread[kp, kp] <- xf_uncenter_cov(Tk, est$bread[kp, kp, drop = FALSE])
+        est$bread[kp, kp] <- Tk %*% est$bread[kp, kp, drop = FALSE] %*% t(Tk)
         if (!is.null(est$vcov_cluster))
-            est$vcov_cluster[kp, kp] <- xf_uncenter_cov(Tk, est$vcov_cluster[kp, kp, drop = FALSE])
+            est$vcov_cluster[kp, kp] <- Tk %*% est$vcov_cluster[kp, kp, drop = FALSE] %*% t(Tk)
     }
     ## X~ b~ = X b + (t0'b~) 1: the constant goes to the first FE
-    if (length(icol)) est$fe[[1L]] <- est$fe[[1L]] + sum(Tm[icol, xc] * bt)
+    if (length(icol) && length(est$fe)) est$fe[[1L]] <- est$fe[[1L]] + sum(Tm[icol, xc] * bt)
     est
 }
 
@@ -781,7 +856,7 @@ xf_fe_rows <- function(problem, fixef.rm, bounds = list(), finite = NULL) {
     clkey <- problem$keys$cl
     ## keep the rows where `keep` is TRUE (never missing: the logical columns
     ## are NA-safe); `nd`: how many are dropped
-    restrict <- function(keep, nd = xf_sum(!keep)) {
+    restrict <- function(keep, nd = xf_sums(!keep)) {
         if (nd == 0) return(0)
         s <- design_subset(x, keep, list(rc = rc, rows = rows, keys = keys, clkey = clkey))
         rc <<- s$cols$rc
@@ -799,7 +874,7 @@ xf_fe_rows <- function(problem, fixef.rm, bounds = list(), finite = NULL) {
     for (k in c(keys, list(clkey))) if (!is.null(k)) keep <- keep & xf_key_complete(k)
     ## one pass: the negative weights, an error (is.finite() is never NA: the
     ## sum counts them), and the rows to drop
-    s <- xf_c_sums(if (is.null(w)) 0 else is.finite(w) & w < 0, !keep)
+    s <- xf_sums(if (is.null(w)) 0 else is.finite(w) & w < 0, !keep)
     if (s[1L] > 0) stop(xf_weights_msg, call. = FALSE)
     restrict(keep, s[2L])
     rm_single <- singletons
@@ -819,7 +894,8 @@ xf_fe_rows <- function(problem, fixef.rm, bounds = list(), finite = NULL) {
             })
         } else {
             one <- col_const(z, 1)
-            counted <- xf_cbind(one, if (rm0) xf_count(z != 0) else one, if (rm1) xf_count(z != 1) else one)
+            counted <- cbind(one, if (rm0) xf_count(z != 0) else one, if (rm1) xf_count(z != 1) else one,
+                             deparse.level = 0)
             cnt <- lapply(cds, function(cd) group_sums(counted, cd$codes))
         }
         ## per level, once: perfectly fit (counted as such when it is also
@@ -840,7 +916,7 @@ xf_fe_rows <- function(problem, fixef.rm, bounds = list(), finite = NULL) {
             single <- if (is.null(single)) s1 else single | s1
         }
         drop <- perfect | single
-        s <- xf_c_sums(xf_count(perfect), xf_count(drop))
+        s <- xf_sums(xf_count(perfect), xf_count(drop))
         nd <- restrict(!drop)
         if (nd == 0) break
         nperfect <- nperfect + s[1L]

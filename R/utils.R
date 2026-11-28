@@ -1,24 +1,5 @@
-## Small helpers: a refinement loop, and operations on designs and columns
-## in the forms the fitting code uses.
-
-## Iterative refinement, the one driver of qr() (xtx_qr_refine()) and of
-## fits with fixed effects (xf_fe_refine()): up to `steps` times, the
-## residual of the current solution (`residual(sol)`: a pass over the rows,
-## or the moments already computed) and the corrected solution
-## (`correct(sol, r)`, list(sol, ...): `sol` and what the stopping rule
-## needs); stops after a step when stop(step, r, it) is TRUE (each caller's
-## rule). Returns list(sol, r = the residual the last step started from
-## (NULL without steps), stopped).
-xf_refine <- function(sol, residual, correct, steps, stop = function(step, r, it) FALSE) {
-    r <- NULL
-    for (it in seq_len(steps)) {
-        r <- residual(sol)
-        step <- correct(sol, r)
-        sol <- step$sol
-        if (stop(step, r, it)) return(list(sol = sol, r = r, stopped = TRUE))
-    }
-    list(sol = sol, r = r, stopped = FALSE)
-}
+## Small helpers: operations on designs and columns in the forms the fitting
+## code uses.
 
 ## Is `x` remote data: a DBI connection, or the paths of Parquet files (a
 ## character vector is never the data of a model frame)? The rule of
@@ -34,40 +15,17 @@ xf_is_remote_data <- function(x) {
 ## Operations on designs and columns written with the public interface of
 ## 'xtx' (base generics and col_*()), in the forms the fitting code uses.
 
-## Columns side by side, without names (as cbind() of a list).
-xf_cbind <- function(...) do.call(cbind, unname(list(...)))
-
-## Column j of a column with several (a matrix in memory); a vector is its
-## own only column.
-xf_col <- function(x, j) if (xf_is_column(x) || is.matrix(x)) x[, j] else x
-
-## Columns computed once (remotely: a projection, or with `table` a
-## temporary table).
-xf_freeze <- function(col, table = FALSE) col_compute(col, table = table)
-
-## The design with its rows scaled by s (NULL: the design).
-xf_scale <- function(x, s) if (is.null(s)) x else s * x
-
 ## The unchecked extremes of two columns known to have no missing values
 ## (remotely plain greatest() and least()).
 xf_pmax <- function(a, b) col_pmax(a, b, checked = FALSE)
 xf_pmin <- function(a, b) col_pmin(a, b, checked = FALSE)
 
-## Functions of columns that base R cannot dispatch on (col_math() of xtx).
-xf_pnorm <- function(x) col_math(x, "pnorm")
-xf_qnorm <- function(x) col_math(x, "qnorm")
-xf_dnorm <- function(x) col_math(x, "dnorm")
-xf_pcauchy <- function(x) col_math(x, "pcauchy")
-## the logarithm of values known to be positive
-xf_log_positive <- function(x) col_math(x, "log_positive")
 ## lgamma() of values known to be positive (counts plus one)
 xf_lgamma_positive <- function(x) if (xf_is_column(x)) col_math(x, "lgamma_positive") else lgamma(x)
 
-## The sum of a column over the rows (NA when a value is missing).
-xf_sum <- function(x) as.double(unname(col_sums(x)))
-
-## Where a column is present (neither NA nor NaN).
-xf_present <- function(x) !is.na(x)
+## Sums over the rows of several columns (vectors or numbers in memory; one
+## query remotely): a number per argument, NA when a value is missing.
+xf_sums <- function(...) unname(col_sums(...))
 
 ## 1 where a condition is TRUE, 0 elsewhere (also where it is missing), to
 ## sum; with negate, 1 where it is not TRUE.

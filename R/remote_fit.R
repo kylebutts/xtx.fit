@@ -34,11 +34,10 @@
 #'
 #' The fit is the same algorithm as in memory, on remote primitives: with
 #' few design patterns it is compressed (see *Compression* in [xtx::design_remote]); otherwise it
-#' runs [qr()][xtx::design_qr] of the remote design (`X'WX` in the database,
-#' columns judged with [lm()]'s rule, suspect columns from products with
-#' the data), with the factor's values computed with numeric variables
-#' shifted when that is an exact transform of the design (so that `x + 1e7`
-#' keeps its accuracy). Coefficients, aliased columns, covariance, residual
+#' solves the normal equations of the remote design (`X'WX` in the database,
+#' suspect columns judged from products with the data), with numeric
+#' variables shifted when that is an exact transform of the design (so that
+#' `x + 1e7` keeps its accuracy). Coefficients, covariance, residual
 #' standard error, degrees of freedom, `logLik()`, `AIC()`, `BIC()` and
 #' `summary()` are those of [lm()] on the same rows, up to rounding.
 #'

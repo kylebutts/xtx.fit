@@ -46,13 +46,6 @@ xf_plain <- function(x) is.double(x) && is.null(attributes(x))
 ## codes are in 1..G)
 xf_plain_codes <- function(g) xf_is_codes(g) && is.integer(g$codes) && is.null(attributes(g$codes))
 
-## Whether a fit on the centered design X T maps back to X: no kept column
-## of X T uses an aliased column of X.
-xf_uncenter_ok <- function(Tm, keep, al) !(length(al) && length(keep) && any(Tm[al, keep] != 0))
-
-## The covariance T V T' of the coefficients mapped back.
-xf_uncenter_cov <- function(Tk, V) Tk %*% V %*% t(Tk)
-
 xf_scale_length_msg <- function(n) {
     sprintf("A design matrix can only be scaled by a number or a numeric vector of length %d (one value per row).", n)
 }

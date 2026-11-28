@@ -7,8 +7,8 @@
 ##  * `coefficients` (named by the columns of the design; NA where aliased),
 ##    `rank`, `df.residual`, `nobs` (the observations) and `rows` (the rows
 ##    of the data the fit started from);
-##  * the covariance: the factor `R` and the `pivot` of the last least
-##    squares problem or, with FE, `cov.unscaled`; `vcov_type` ("cluster":
+##  * the covariance: `cov.unscaled`, that of the last least squares
+##    problem without its scale; `vcov_type` ("cluster":
 ##    the covariance is `vcov_cluster`);
 ##  * a linear model: `rss`, `sigma`, `sumlogw` and `mss` (with FE, `tss`
 ##    and `tss_within`); a GLM: `family`, `deviance`, `null.deviance`, `aic`,
@@ -69,24 +69,6 @@ fixef.xtx_lm_fe <- fixef.xtx_glm_fe <- function(object, ...) object$fixef
 
 ## ---- covariance ----------------------------------------------------------------
 
-## The unscaled covariance of the coefficients, in the order of the columns,
-## NA for aliased coefficients: with FE, as the fit keeps it (the inverse of
-## X'MX); otherwise (R11' R11)^-1 from the factor of the last least squares
-## problem.
-xf_cov_unscaled <- function(object) {
-    if (!is.null(object$cov.unscaled)) return(object$cov.unscaled)
-    p <- length(object$coefficients)
-    if (p == 0L) return(matrix(numeric(0), 0L, 0L))
-    nm <- names(object$coefficients)
-    V <- matrix(NA_real_, p, p, dimnames = list(nm, nm))
-    k <- object$rank
-    if (k > 0L) {
-        keep <- object$pivot[seq_len(k)]
-        V[keep, keep] <- chol2inv(unname(object$R[seq_len(k), seq_len(k), drop = FALSE]))
-    }
-    V
-}
-
 ## The dispersion of a GLM, as summary.glm() computes it (with its
 ## warning): list(value, est (whether it is estimated)).
 xf_glm_dispersion <- function(object, warn = TRUE) {
@@ -117,7 +99,7 @@ xf_dispersion <- function(object, dispersion = NULL) {
 
 ## The covariance of the coefficients: clustered when the fit is, else the
 ## unscaled covariance `U` times the scale `d` (xf_dispersion()).
-xf_vcov <- function(object, d = xf_dispersion(object), U = xf_cov_unscaled(object)) {
+xf_vcov <- function(object, d = xf_dispersion(object), U = object$cov.unscaled) {
     if (identical(object$vcov_type, "cluster")) return(object$vcov_cluster)
     U * (d$value * d$adj)
 }
@@ -158,7 +140,7 @@ summary.xtx_fit <- function(object, dispersion = NULL, ...) {
     est <- object$coefficients
     aliased <- is.na(est)
     d <- xf_dispersion(object, dispersion)
-    U <- xf_cov_unscaled(object)
+    U <- object$cov.unscaled
     V <- xf_vcov(object, d, U)
     se <- sqrt(diag(V)[!aliased])
     stat <- est[!aliased] / se
@@ -414,16 +396,13 @@ xf_fe_new_keys <- function(object, Dn, newdata) {
 ## Predictions `eta` on the rows of a new design x from a rank-deficient
 ## fit: NA, with one warning, where they are not estimable: the rows with a
 ## component, relative to their norm, in the null space of the design (as
-## predict.lm() determines them, with its tolerance). A fit with FE keeps
-## no factor of its design: its predictions are left as they are.
+## predict.lm() determines them, with its tolerance), from the basis of
+## that null space the fit keeps (`nullspace`). A fit with FE keeps none:
+## its predictions are left as they are.
 xf_estimable <- function(object, x, eta, tol = 1e-06) {
     p <- length(object$coefficients)
-    k <- object$rank
-    if (k == p || is.null(object$R)) return(eta)
-    tR <- t(object$R)
-    tR[cbind(seq_len(p), seq_len(p))[seq_len(p) > k, , drop = FALSE]] <- 1
-    B <- matrix(0, p, p - k)
-    B[object$pivot, ] <- qr.Q(base::qr(tR))[, (k + 1L):p, drop = FALSE]
+    if (is.null(object$nullspace)) return(eta)
+    B <- qr.Q(base::qr(object$nullspace))
     ## (a logical vector in memory, a logical column remotely, where both
     ## products bind together at the first use of the result)
     Xb <- x %*% B
@@ -497,7 +476,7 @@ predict.xtx_lm <- function(object, newdata = NULL, se.fit = FALSE,
     ## residual variance (NaN for a saturated fit, as in predict.lm())
     x <- r$x
     res_var <- object$sigma^2
-    V <- xf_cov_unscaled(object)
+    V <- object$cov.unscaled
     V[is.na(V)] <- 0
     se <- sqrt((if (ncol(x) == 0L) col_const(fit, 0) else quadratic_diagonal(x, V)) * res_var)
     if (se.fit) cols$.se.fit <- se

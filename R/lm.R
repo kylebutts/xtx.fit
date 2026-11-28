@@ -10,8 +10,9 @@
 ##  * xf_check():          checks of the response, weights and offset;
 ##  * design_patterns():   the rows that share a design pattern and their
 ##                         sufficient statistics (compression);
-##  * xf_wls():            a weighted least squares fit with lm()'s pivoting,
-##                         on rows or on patterns;
+##  * xf_wls():            a weighted least squares fit, on rows or on
+##                         patterns: the core of the fits with fixed
+##                         effects (xf_fe_core()), with none;
 ##  * xf_fit():            the fit object, for the methods (methods.R);
 ##  * xf_spec():           the design specification kept for predictions.
 
@@ -22,12 +23,25 @@
 #' response `y` instead of a formula and data, it fits that design, like
 #' [stats::lm.fit()].
 #'
-#' **Method.** The fit uses [qr()][xtx::design_qr] on the (weighted) design
-#' matrix: `R` is the Cholesky factor of `X'WX`, computed from factor codes
-#' and numeric variables; columns are pivoted, and aliased columns detected,
-#' as in [lm()] (same tolerance, same `NA` pattern in the coefficients); the
-#' coefficients are refined from the residuals. Results agree with those of
+#' **Method.** The fit solves the normal equations from the moments `X'WX`
+#' and `X'Wy`, computed from factor codes and numeric variables, by a
+#' pivoted Cholesky factorization, on the design with numeric variables far
+#' from zero centered (an exact transform of the design, mapped back). It
+#' is the estimator of fits with fixed effects, with none to absorb, in
+#' memory and on remote data alike. When the design is badly conditioned,
+#' or the residual sum of squares would lose digits to cancellation, the
+#' coefficients are refined and the sums of squares computed from the
+#' residuals (one more pass over the rows). Results agree with those of
 #' `lm()` up to floating point rounding.
+#'
+#' **Aliased columns.** Columns are taken in order; a column is aliased
+#' (its coefficient is `NA`) when its residual variance after the columns
+#' kept before it is below `tol` times its variance, the rule of fits with
+#' fixed effects (and of [fixest::feols()]). An exactly collinear column is
+#' aliased as in `lm()`. The rule differs from that of `lm()` for columns
+#' that are collinear only numerically: it is applied to the centered
+#' design, so an interaction of variables far from zero, which `lm()` drops
+#' because their offsets dominate its norm, is kept.
 #'
 #' **Compression.** When many rows share a design pattern (the same factor
 #' levels and numeric values in every variable of the design), the fit only
@@ -45,7 +59,8 @@
 #' TRUE` always compresses (unless every row is distinct) and `FALSE` never
 #' does.
 #'
-#' **What is kept.** The fit keeps the coefficients, the factor `R`, the
+#' **What is kept.** The fit keeps the coefficients, their unscaled
+#' covariance, the
 #' residual and explained sums of squares, and the design specification,
 #' which [predict()] applies to `newdata` with `design_matrix(spec,
 #' newdata)`. Per-row residuals and fitted values are not stored: with
@@ -95,8 +110,8 @@
 #'   one value per row.
 #' @param compress `"auto"`, `TRUE` or `FALSE`: fit on the sufficient
 #'   statistics of rows that share a design pattern (see Details).
-#' @param tol The tolerance for detecting aliased columns, as in
-#'   [stats::lm.fit()].
+#' @param tol The tolerance for detecting aliased columns (see *Aliased
+#'   columns*).
 #' @param model Keep the model frame and its design matrix, for
 #'   [residuals()], [fitted()] and [model.frame()].
 #' @param ... For remote data (a DuckDB connection or Parquet paths as
@@ -104,8 +119,8 @@
 #'   `chunk_size`; see [xtx::design_remote]. Otherwise not used.
 #' @return An object of class `c("xtx_lm", "xtx_fit")` (with fixed effects,
 #'   `"xtx_lm_fe"` first): a list with, among others,
-#'   `coefficients`, `sigma`, `df.residual`, `nobs`, `rank`, `pivot`, `R`
-#'   (the `p` by `p` factor of [xtx::design_qr], columns in pivoted order),
+#'   `coefficients`, `sigma`, `df.residual`, `nobs`, `rank`, `cov.unscaled`
+#'   (the inverse of `X'WX` on the columns kept, `NA` for aliased columns),
 #'   `rss`, `compressed` (whether the fit was compressed) and `patterns`
 #'   (the number of rows or patterns the fit was computed on), `spec` (the
 #'   design specification), `call` and `terms`.
@@ -132,7 +147,7 @@
 #' all.equal(coef(fit), coef(lm(y ~ x * f, d)))
 #' @export
 lm_xtx <- function(formula, data, subset, weights, na.action, offset,
-                   contrasts = NULL, compress = "auto", tol = 1e-07,
+                   contrasts = NULL, compress = "auto", tol = 1e-10,
                    model = TRUE, y = NULL, vcov = "iid", fixef.rm = "singleton", ...) {
     ## argument checks (checks.R)
     design <- xf_is_design(formula)
@@ -145,8 +160,7 @@ lm_xtx <- function(formula, data, subset, weights, na.action, offset,
     data <- if (missing(data)) NULL else data
     ## fixed effects (fe.R)
     if (fe)
-        return(xf_fe_lm(cl, parent.frame(), formula, data, contrasts, tol, missing(tol), model, vcov, fixef.rm,
-                        xf_dots(...)))
+        return(xf_fe_lm(cl, parent.frame(), formula, data, contrasts, tol, model, vcov, fixef.rm, xf_dots(...)))
     ## the design and the columns of a data frame, remote data or a design
     ## matrix (problem.R)
     P <- xf_problem(cl, parent.frame(), formula, data, contrasts, xf_dots(...), frame = environment())
@@ -204,11 +218,11 @@ xf_check <- function(n, y, weights, offset) {
     ## (logical columns that are never NA count their TRUE rows; the last
     ## two are read only once no weight is missing or negative: a negative
     ## weight is an error, without the warning of its logarithm before it)
-    s <- unname(col_sums(!is.finite(z),
-                         if (weighted) !(!is.na(w) & w >= 0) else 0,
-                         if (weighted) is.infinite(w) else 0,
-                         if (weighted) w != 0 else 1,
-                         if (weighted) col_ifelse(w != 0, suppressWarnings(log(w)), 0) else 0))
+    s <- xf_sums(!is.finite(z),
+                 if (weighted) !(!is.na(w) & w >= 0) else 0,
+                 if (weighted) is.infinite(w) else 0,
+                 if (weighted) w != 0 else 1,
+                 if (weighted) col_ifelse(w != 0, suppressWarnings(log(w)), 0) else 0)
     if (s[1L] > 0) stop("NA/NaN/Inf in 'y'", call. = FALSE)
     if (s[2L] > 0) stop(xf_weights_msg, call. = FALSE)
     if (s[3L] > 0) stop("NA/NaN/Inf in 'weights'", call. = FALSE)
@@ -229,7 +243,7 @@ xf_patterns <- function(x, z, w, compress, keys = NULL, fit = "lm") {
 ## A least squares fit of z (response minus offset) on x with weights w,
 ## compressed to patterns when design_patterns() finds them.
 xf_lm <- function(x, y, weights = NULL, offset = NULL, compress = "auto",
-                     tol = 1e-07, intercept = TRUE) {
+                     tol = 1e-10, intercept = TRUE) {
     n <- nrow(x)
     ck <- xf_check(n, y, weights, offset)
     z <- ck$z

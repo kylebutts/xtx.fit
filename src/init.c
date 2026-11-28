@@ -12,7 +12,6 @@ static const R_CallMethodDef CallEntries[] = {
     {"xf_fe_resid", (DL_FUNC) &xf_fe_resid, 6},
     {"xf_glm_working", (DL_FUNC) &xf_glm_working, 7},
     {"xf_poisson_dev", (DL_FUNC) &xf_poisson_dev, 3},
-    {"xf_ls_sums", (DL_FUNC) &xf_ls_sums, 4},
     {"xf_binomial_ll", (DL_FUNC) &xf_binomial_ll, 4},
     {NULL, NULL, 0}
 };
