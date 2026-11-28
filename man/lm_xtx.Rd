@@ -228,6 +228,18 @@ by more than one variable.
 For remote data, the response and \code{weights} are column names,
 \code{DBI::SQL()} or R expressions, as without FE (expressions with no SQL
 translation are evaluated in R, in batches).
+\item Remote data: the largest FE stays in the database. The rows are
+selected there (singletons too), the sums within its levels and its
+crosstab with the other FE are temporary tables, and R solves the
+system over the levels of the other FE: memory grows with the
+coefficients, the levels of the other FE and the links between them,
+not with the rows nor with the levels of the largest FE. Its values
+are read at the end when it has at most \code{getOption("xtx.fe_levels_max", 5e6)} levels; beyond, \code{fit$fixef} holds the name of their table (one
+row per level) and \code{fitted()}, \code{residuals()} and \code{predict()} are not
+available. When the other FE are so densely linked by the levels of
+the largest that the system over them cannot be formed (a join of more
+than \code{getOption("xtx.fe_join_max", 2e9)} rows), the fit is an error.
+Generalized linear models with FE read the levels of every FE.
 }
 }
 

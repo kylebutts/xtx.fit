@@ -18,8 +18,10 @@
 ## grouped sums and the small crosstabs, xtx_fe_struct_gsum() in src/fe.c of xtx,
 ## and one for the crosstabs of the largest FE with the others,
 ## xtx_fe_crosstabs(); on several threads with design_threads()) and on
-## remote data (the remote methods of the same primitives): one code path,
-## see xf_fe_core().
+## remote data: one code path, see xf_fe_core(). The sums come through an
+## absorption operator (xf_absorb()); for linear models on remote data it
+## is xf_absorb_db() (absorb_db.R), which keeps the largest FE in the
+## database, and for GLMs the remote methods of the same primitives.
 ##
 ## The solve with K eliminates the largest FE (diagonal block D_1)
 ## analytically and works on the Schur complement over the other FEs,
@@ -474,7 +476,8 @@ xf_absorb <- function(x, z, w, codes, opts, xcols = xf_xcols(x)) {
         return(list(G = G, solve = function(B, warm = NULL) list(A = list()),
                     project = function(M, warm = NULL) list(M = M, info = list(solver = "none", m = 0L)),
                     effects = function(b, j = NULL) list(), update = function(fe, Ae, kp, delta) fe,
-                    cross = function(g, Ae) g,
+                    cross = function(g, Ae) g, correct = function(Be) list(),
+                    resid = function(b, fe, resp = px + 1L, sums = TRUE) xf_fe_resid(x, z, w, list(), xcols, b, fe, resp, sums),
                     ## the variance of a column around the weighted mean when the
                     ## design has an intercept (which is to these columns what an
                     ## FE is), else its sum of squares; the intercept: its own
@@ -528,8 +531,32 @@ xf_absorb <- function(x, z, w, codes, opts, xcols = xf_xcols(x)) {
         }
         list(U = U, nested = nested)
     }
+    resid <- function(b, fe, resp = px + 1L, sums = TRUE) xf_fe_resid(x, z, w, codes, xcols, b, fe, resp, sums)
+    correct <- function(Be) solve(lapply(Be, function(v) matrix(v, ncol = 1L)))$A
     list(G = G, solve = solve, project = project, effects = effects, update = update, cross = cross,
-         variance = variance, scores = scores)
+         variance = variance, scores = scores, resid = resid, correct = correct)
+}
+
+## The residuals of a design in memory (or of the remote operator that
+## reads the levels, see xf_absorb()): e = r - X b - sum_k fe_k[code_k],
+## with r the response z (resp = px + 1) or column `resp` of X (b then has
+## no coefficient for it), and their sums: list(rss = sum(w e^2), xte = X'We
+## on the columns xcols, Be = F_k'We per FE, we = w e); with sums = FALSE,
+## rss only.
+xf_fe_resid <- function(x, z, w, codes, xcols, b, fe, resp, sums) {
+    beta <- numeric(ncol(x))
+    beta[xcols] <- b
+    if (resp <= length(xcols)) {
+        ## e = 0 - (X b - x_resp) - F f
+        beta[xcols[resp]] <- -1
+        z <- col_const(z, 0)
+    }
+    ## (remotely the product and the lookups of the FE bind on the frame of
+    ## z and w, at the sums of xf_c_fe_resid())
+    r <- xf_c_fe_resid(z, xf_mult(x, beta), w, fe, codes)
+    if (!sums) return(list(rss = r[[3L]]))
+    xte <- xf_crossprod_rows(x, r[[1L]])
+    list(xte = unname(xte)[xcols, 1L], Be = lapply(r[[2L]], function(m) m[, 1L]), rss = r[[3L]], we = drop(r[[1L]]))
 }
 
 ## The weighted least squares fit of z on the columns of x (but the
@@ -542,12 +569,17 @@ xf_absorb <- function(x, z, w, codes, opts, xcols = xf_xcols(x)) {
 ## its weighted mean), `tss_within` (after the FE), `info` (solver details),
 ## `we` (the weighted residuals) and `absorb` (the operator).
 xf_fe_core <- function(x, cols, tol, opts, warm = NULL, resid_final = TRUE) {
-    xcols <- xf_xcols(x, length(cols$codes) > 0L)
+    ## (the FE: codes, or keys when the largest FE stays in the database)
+    nofe <- !length(cols$codes) && !length(cols$keys)
+    xcols <- xf_xcols(x, !nofe)
     px <- length(xcols)
     xi <- seq_len(px)
     n <- NROW(x)
-    mo <- xf_fe_moments(x, cols$z, cols$w, xcols, n, centered = length(cols$codes) > 0L)
-    A <- xf_absorb(x, cols$z, cols$w, cols$codes, opts, xcols)
+    mo <- xf_fe_moments(x, cols$z, cols$w, xcols, n, centered = !nofe)
+    ## (remote data whose rows came without codes: the largest FE stays in
+    ## the database, absorb_db.R)
+    A <- if (!is.null(cols$keys)) xf_absorb_db(x, cols$z, cols$w, cols$keys, opts, xcols)
+         else xf_absorb(x, cols$z, cols$w, cols$codes, opts, xcols)
     pj <- A$project(mo$M, warm = if (!is.null(warm)) warm$Z)
     if (!is.null(warm)) {
         warm$Z <- pj$Z
@@ -570,7 +602,7 @@ xf_fe_core <- function(x, cols, tol, opts, warm = NULL, resid_final = TRUE) {
     ## 1e-6 of z'Wz). Then no pass over the rows is made. The rule is the
     ## same in memory and remotely: what decides is the design.
     rf <- NULL
-    if (!length(cols$codes) && isTRUE(opts$refine_auto) && (!length(kp) || xf_kappa2(pc$R) <= 1e4)) {
+    if (nofe && isTRUE(opts$refine_auto) && (!length(kp) || xf_kappa2(pc$R) <= 1e4)) {
         zz <- M[[px + 1L, px + 1L]]
         rss_m <- zz - sum(b0[kp] * M[kp, px + 1L])
         if (!resid_final || isTRUE(rss_m > 1e-6 * zz))
@@ -595,14 +627,17 @@ xf_fe_core <- function(x, cols, tol, opts, warm = NULL, resid_final = TRUE) {
     ## projection on the kept ones
     al <- setdiff(xi, kp)
     nullspace <- NULL
-    if (!length(cols$codes) && length(al)) {
+    if (nofe && length(al)) {
         nullspace <- matrix(0, px, length(al))
         nullspace[cbind(al, seq_along(al))] <- 1
         if (length(kp))
             nullspace[kp, ] <- -backsolve(pc$R, backsolve(pc$R, mo$M[kp, al, drop = FALSE], transpose = TRUE))
     }
     dof <- xf_fe_dof(A$G, pj$info)
-    out <- list(b = b, kp = kp, xcols = xcols, bread = bread, rss = rf$r$rss, fe = rf$fe,
+    ## (the largest FE of the operator in the database: its values, and the
+    ## levels, are read now)
+    vals <- if (!is.null(A$values)) A$values(rf$b, rf$fe) else list(fe = rf$fe)
+    out <- list(b = b, kp = kp, xcols = xcols, bread = bread, rss = rf$r$rss, fe = vals$fe, levels = vals$levels,
                 rank = length(kp), G = A$G, fe_dof = dof$fe_dof, fe_dof_exact = dof$fe_dof_exact,
                 df.residual = n - length(kp) - dof$fe_dof, nobs = n, tss = mo$tss, yty = mo$M[[px + 1L, px + 1L]],
                 mss = mss, nullspace = nullspace,
@@ -646,8 +681,6 @@ xf_fe_suspects <- function(x, cols, A, xcols, M, scale, dxx, tol) {
     band <- list(lo = ifelse(ok, thr - width, Inf), hi = ifelse(ok, thr + width, -Inf))
     px <- length(xcols)
     recheck <- function(ch, sus) {
-        ## (a zero column, made only when there are suspects)
-        z0 <- col_const(cols$z, 0)
         acc <- ch$pivot[seq_len(ch$rank)]
         d <- vapply(sus, function(j) {
             K <- acc[acc < j]
@@ -655,12 +688,8 @@ xf_fe_suspects <- function(x, cols, A, xcols, M, scale, dxx, tol) {
             Ra <- ch$R[seq_len(a), seq_len(a), drop = FALSE]
             bk <- numeric(px)
             if (a) bk[K] <- backsolve(Ra, backsolve(Ra, M[K, j], transpose = TRUE))
-            beta <- numeric(ncol(x))
-            beta[xcols] <- bk
-            beta[xcols[j]] <- -1
-            ## e = 0 - (X_K c - x_j) - F f
-            r <- xf_c_fe_resid(z0, xf_mult(x, beta), cols$w, A$effects(bk, j), cols$codes)
-            r[[3L]]
+            ## e = x_j - X_K c - F f
+            A$resid(bk, A$effects(bk, j), resp = j, sums = FALSE)$rss
         }, 0)
         list(dres = d, taken = is.finite(d) & d > 0 & d > thr[sus])
     }
@@ -682,20 +711,6 @@ xf_fe_moments <- function(x, z, w, xcols, n, centered = TRUE) {
     list(M = rbind(cbind(XtX, Xty), c(Xty, mo$yty)), tss = mo$tss)
 }
 
-## The residuals e = z - X b - sum_k fe_k[code_k] of a fit with FE (b: the
-## coefficients of the columns xcols of x) and their sums: X'We, F_k'We,
-## rss = sum(w e^2) and we = w e (one pass in memory).
-xf_fe_residuals <- function(x, cols, xcols, b, fe) {
-    beta <- numeric(ncol(x))
-    beta[xcols] <- b
-    ## (remotely the product and the lookups of the FE bind on the frame of
-    ## z and w, at the sums of xf_c_fe_resid())
-    r <- xf_c_fe_resid(cols$z, xf_mult(x, beta), cols$w, fe, cols$codes)
-    xte <- xf_crossprod_rows(x, r[[1L]])
-    list(xte = unname(xte)[, 1L], Be = lapply(r[[2L]], function(m) m[, 1L]),
-         rss = r[[3L]], we = drop(r[[1L]]))
-}
-
 ## Iterative refinement of a fit with FE: the normal
 ## equations X'M e = 0 from residuals computed row by row correct the
 ## rounding of the one-pass aggregates. b, fe: the solution from the
@@ -708,16 +723,16 @@ xf_fe_residuals <- function(x, cols, xcols, b, fe) {
 ## NA and no `we`), info).
 xf_fe_refine <- function(x, cols, A, xcols, pc, b, fe, opts, resid_final) {
     kp <- pc$keep
-    resid <- function(s) xf_fe_residuals(x, cols, xcols, s$b, s$fe)
+    resid <- function(s) A$resid(s$b, s$fe)
     correct <- function(s, r) {
         ## (its right-hand side is at rounding level: the solver floors its
         ## norm at that of the first solve with the system, see
         ## xf_fe_solve())
-        Ae <- A$solve(lapply(r$Be, function(v) matrix(v, ncol = 1L)))$A
+        Ae <- A$correct(r$Be)
         b <- s$b
         delta <- numeric(0)
         if (length(kp)) {
-            g <- A$cross(r$xte[xcols], Ae)
+            g <- A$cross(r$xte, Ae)
             delta <- backsolve(pc$R, backsolve(pc$R, g[kp], transpose = TRUE))
             b[kp] <- b[kp] + delta
         }
@@ -809,7 +824,10 @@ xf_fe_uncenter <- function(est, center) {
             est$vcov_cluster[kp, kp] <- Tk %*% est$vcov_cluster[kp, kp, drop = FALSE] %*% t(Tk)
     }
     ## X~ b~ = X b + (t0'b~) 1: the constant goes to the first FE
-    if (length(icol) && length(est$fe)) est$fe[[1L]] <- est$fe[[1L]] + sum(Tm[icol, xc] * bt)
+    if (length(icol) && length(est$fe)) {
+        const <- sum(Tm[icol, xc] * bt)
+        if (is.numeric(est$fe[[1L]])) est$fe[[1L]] <- est$fe[[1L]] + const else est$absorb$shift(1L, const)
+    }
     est
 }
 

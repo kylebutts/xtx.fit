@@ -284,7 +284,11 @@ xf_eta <- function(object, x, keys = NULL) {
         beta[match(names(b), colnames(x))] <- b
     }
     eta <- if (ncol(x) == 0L) col_const(x, 0) else xf_mult(x, beta)
-    if (is.null(object$fixef)) eta else xf_c_fe_add(eta, object$fixef, keys)
+    if (is.null(object$fixef)) return(eta)
+    if (any(vapply(object$fixef, inherits, NA, "xtx_fe_table")))
+        stop("The values of a fixed effect of this fit stayed in the database (more levels than the option ",
+             "`xtx.fe_levels_max`): fitted values, residuals and predictions are not available for it yet.", call. = FALSE)
+    xf_c_fe_add(eta, object$fixef, keys)
 }
 
 ## The rows a method works on, with their linear predictor: those of the

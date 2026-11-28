@@ -151,6 +151,19 @@ xf_fe_labels <- function(lv) {
 #'   For remote data, the response and `weights` are column names,
 #'   `DBI::SQL()` or R expressions, as without FE (expressions with no SQL
 #'   translation are evaluated in R, in batches).
+#' * Remote data: the largest FE stays in the database. The rows are
+#'   selected there (singletons too), the sums within its levels and its
+#'   crosstab with the other FE are temporary tables, and R solves the
+#'   system over the levels of the other FE: memory grows with the
+#'   coefficients, the levels of the other FE and the links between them,
+#'   not with the rows nor with the levels of the largest FE. Its values
+#'   are read at the end when it has at most `getOption("xtx.fe_levels_max",
+#'   5e6)` levels; beyond, `fit$fixef` holds the name of their table (one
+#'   row per level) and `fitted()`, `residuals()` and `predict()` are not
+#'   available. When the other FE are so densely linked by the levels of
+#'   the largest that the system over them cannot be formed (a join of more
+#'   than `getOption("xtx.fe_join_max", 2e9)` rows), the fit is an error.
+#'   Generalized linear models with FE read the levels of every FE.
 #' @param vcov With fixed effects: `"iid"` or a one-sided formula naming a
 #'   cluster variable (`~firm`). Without fixed effects only `"iid"`.
 #' @param fixef.rm With fixed effects: `"singleton"` (drop singletons
@@ -185,10 +198,21 @@ xf_fe_lm <- function(call, env, formula, data, contrasts, tol, model, vcov, fixe
     ## the rows of the fit (computed once when no row is dropped)
     z <- function(cols) if (is.null(cols$off)) cols$y else cols$y - cols$off
     z0 <- z(P$cols)
-    rows <- xf_fe_rows(P, fixef.rm, finite = z0)
+    ## (remote data: the rows are selected in the database, and the largest
+    ## FE stays there: absorb_db.R)
+    db <- inherits(P$x, "xtx_remote")
+    rows <- if (db) xf_fe_rows_db(P, fixef.rm, finite = z0) else xf_fe_rows(P, fixef.rm, finite = z0)
     cols <- rows$cols
     cols$z <- if (NROW(rows$x) == NROW(P$x)) z0 else z(cols)
     est <- xf_fe_estimate(rows$x, cols, tol, !is.null(clv))
+    if (db) {
+        ## the levels come with the fit; the codes of the rows, for the
+        ## methods, are their keys matched to the levels
+        rows$levels <- est$levels
+        rows$cols$codes <- lapply(seq_along(pf$fe), function(k) {
+            if (is.numeric(est$fe[[k]])) design_groups(rows$x, pf$fe[[k]], levels = est$levels[[k]])
+        })
+    }
     w <- cols$w
     fit <- c(xf_fe_fields(est, pf, rows, clv, P$nall),
              list(sigma = sqrt(est$rss / est$df.residual), rss = est$rss, df.residual = est$df.residual,
@@ -213,7 +237,8 @@ xf_fe_fields <- function(est, pf, rows, clv, nall) {
     fe <- est$fe
     lv <- rows$levels
     names(fe) <- names(lv) <- names(pf$fe)
-    for (k in seq_along(fe)) names(fe[[k]]) <- xf_fe_labels(lv[[k]])
+    ## (values left in the database have no names: a table, by key)
+    for (k in seq_along(fe)) if (is.numeric(fe[[k]])) names(fe[[k]]) <- xf_fe_labels(lv[[k]])
     out <- list(coefficients = stats::setNames(est$b, nm), cov.unscaled = named(est$bread), rank = est$rank,
                 fixef = fe, fe_levels = lv, fe_vars = pf$fe, fe_sizes = stats::setNames(est$G, names(pf$fe)),
                 fe_dof = est$fe_dof, fe_dof_exact = est$fe_dof_exact, fe_info = est$info,
@@ -236,16 +261,24 @@ xf_fe_cluster <- function(est, cl, we) {
     rank <- est$rank
     G <- est$G
     n <- est$nobs
-    Gc <- cl$G
-    sc <- est$absorb$scores(we, cl)
-    U <- sc$U[, kp, drop = FALSE]
+    if (!is.null(est$absorb$meat)) {
+        ## (in the database: the sum of the outer products of the scores)
+        sc <- est$absorb$meat(cl)
+        Gc <- sc$G
+        if (Gc < 2L) stop("Clustered standard errors need at least two clusters.", call. = FALSE)
+        UU <- sc$meat[kp, kp, drop = FALSE]
+    } else {
+        Gc <- cl$G
+        sc <- est$absorb$scores(we, cl)
+        UU <- crossprod(sc$U[, kp, drop = FALSE])
+    }
     nn <- !sc$nested
     K_cl <- rank + if (any(nn)) sum(G[nn]) - (sum(nn) - 1L) else 1L
     adj <- Gc / (Gc - 1) * (n - 1) / (n - K_cl)
     Vc <- matrix(NA_real_, px, px)
     if (rank) {
         bk <- est$bread[kp, kp, drop = FALSE]
-        Vc[kp, kp] <- adj * bk %*% crossprod(U) %*% bk
+        Vc[kp, kp] <- adj * bk %*% UU %*% bk
     }
     est$vcov_cluster <- Vc
     est$G_cluster <- Gc

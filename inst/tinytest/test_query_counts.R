@@ -43,9 +43,11 @@ expect_equal(nq(glm_xtx(yb ~ x1 + f, binomial("probit"), con, table = "d", compr
              info = "probit")
 expect_equal(nq(glm_xtx(yb ~ xd + f, binomial("probit"), con, table = "d", compress = TRUE)), 17L,
              info = "probit compressed")
-## Raw-key FE summaries and residual refinement.
-expect_equal(nq(lm_xtx(y ~ x1 + xd | a + b, con, table = "d")), 20L, info = "FE-LM")
-expect_equal(nq(lm_xtx(y ~ x1 + xd | a + b, con, table = "d", vcov = ~a)), 24L,
+## FE-LM: the largest FE stays in the database (absorb_db.R): the tables of
+## its sums and crosstab, the aggregates over them, the table of its
+## values and the residual pass; the rows are selected there too.
+expect_equal(nq(lm_xtx(y ~ x1 + xd | a + b, con, table = "d")), 34L, info = "FE-LM")
+expect_equal(nq(lm_xtx(y ~ x1 + xd | a + b, con, table = "d", vcov = ~a)), 44L,
              info = "FE-LM cluster")
 expect_equal(nq(glm_xtx(yp ~ x1 + xd | a + b, poisson, con, table = "d", vcov = ~a)), 122L,
              info = "FE-GLM Poisson cluster")
