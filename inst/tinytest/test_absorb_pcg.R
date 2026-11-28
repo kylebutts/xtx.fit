@@ -86,4 +86,26 @@ for (path in c("matfree", "formed")) {
     expect_equal(as.matrix(pw$Rf %*% s$x), pcg_B[[2L]], tolerance = 1e-8, info = path)
 }
 
+# ---- columns in blocks (option xtx.fe_pcg_block_bytes): each column has its
+# own recursion, so blocks of one or two columns give the solution of all
+# columns together, bit for bit on one thread, with and without a warm start
+B5 <- pcg_B[[3]]
+for (path in c("matfree", "formed")) {
+    R <- if (path == "matfree") pw$op else pw$Rf
+    pc <- if (path == "matfree") "jacobi" else "ichol"
+    all_cols <- pcg_run(R, B5, pc, 1L)
+    warm_all <- pcg_run(R, B5, pc, 1L, Z0 = all_cols$x + 1e-3 * B5)
+    for (nb in c(1L, 2L)) {
+        old <- options(xtx.fe_pcg_block_bytes = nb * 8 * (pw$mk + 1))
+        blk <- pcg_run(R, B5, pc, 1L)
+        warm_blk <- pcg_run(R, B5, pc, 1L, Z0 = all_cols$x + 1e-3 * B5)
+        options(old)
+        expect_identical(blk$x, all_cols$x, info = paste(path, nb))
+        expect_identical(blk$iter, all_cols$iter, info = paste(path, nb))
+        expect_identical(blk$resid, all_cols$resid, info = paste(path, nb))
+        expect_identical(warm_blk$x, warm_all$x, info = paste(path, nb, "warm"))
+        expect_true(blk$converged)
+    }
+}
+
 design_threads(old_threads)

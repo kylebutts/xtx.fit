@@ -207,19 +207,43 @@ xf_fe_pcg <- function(R, B, tol, maxit, block, precond = "jacobi", cache = new.e
     A <- cache$A
     N <- cache$N
     L <- cache$L
+    if (!is.matrix(B)) B <- as.matrix(B)
     storage.mode(B) <- "double"
     if (!is.null(Z0)) {
         Z0 <- as.matrix(Z0)
         storage.mode(Z0) <- "double"
         if (!identical(dim(Z0), dim(B))) Z0 <- NULL
     }
-    r <- .Call(C_xf_fe_pcg, A@p, A@i, A@x, if (!is.null(N)) N@p, if (!is.null(N)) N@i,
-               if (!is.null(N)) N@x, cache$map, cache$d, L$p, L$i, L$x, B, Z0,
-               as.double(bmin), as.double(tol), as.integer(maxit), as.integer(nthreads))
+    run <- function(j) {
+        .Call(C_xf_fe_pcg, A@p, A@i, A@x, if (!is.null(N)) N@p, if (!is.null(N)) N@i,
+              if (!is.null(N)) N@x, cache$map, cache$d, L$p, L$i, L$x, B[, j, drop = FALSE],
+              if (!is.null(Z0)) Z0[, j, drop = FALSE],
+              as.double(bmin), as.double(tol), as.integer(maxit), as.integer(nthreads))
+    }
+    ## The columns of B advance together, interleaved (n x ncol(B) doubles
+    ## per vector, gathered and scattered at random by each product). Once
+    ## that exceeds the cache, every access misses: at 217,000 levels and 11
+    ## columns (19 MB), each product cost three times as much per entry as at
+    ## 43,000. So the columns go in blocks of about pcg_block_bytes per
+    ## vector; each column has its own recursion, so the results are the same.
+    nb <- max(1L, floor(xf_pcg_block_bytes() / (8 * (nrow(B) + 1))))
+    blocks <- split(seq_len(ncol(B)), ceiling(seq_len(ncol(B)) / nb))
+    rs <- lapply(blocks, run)
+    x <- if (length(rs) == 1L) rs[[1L]][[1L]] else do.call(cbind, lapply(rs, `[[`, 1L))
+    iter <- max(vapply(rs, `[[`, 0L, 2L))
+    resid <- max(vapply(rs, `[[`, 0, 3L))
     ## (nullv: on a breakdown, a direction close to a null vector of R)
-    list(x = r[[1L]], iter = r[[2L]], resid = r[[3L]], converged = r[[3L]] <= tol,
-         nullv = r[[4L]], precond = cache$precond)
+    nullv <- Find(Negate(is.null), lapply(rs, `[[`, 4L))
+    list(x = x, iter = iter, resid = resid, converged = resid <= tol,
+         nullv = nullv, precond = cache$precond)
 }
+
+## Bytes per vector of a block of columns in xf_fe_pcg(): a few MB, within
+## the L2 and L3 caches. Blocks of 2 and 4 columns at 217,000 levels took
+## 19.5 and 20.5 s against 33.5 s for 11 together, and one column at a time
+## 34 s (each block is a pass over N per product). Option
+## xtx.fe_pcg_block_bytes (internal: for the tests).
+xf_pcg_block_bytes <- function() getOption("xtx.fe_pcg_block_bytes", 4 * 2^20)
 
 ## The lower triangle of a symmetric sparse matrix, as a dgCMatrix.
 xf_fe_lower <- function(R) {
