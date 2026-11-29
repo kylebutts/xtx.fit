@@ -74,9 +74,13 @@
 #' returns the residuals of the (weighted) least squares projection of each
 #' column on the dummies of all the fixed effects, as [fixest::demean()]
 #' does, by the direct solver of the fits with fixed effects of this
-#' package instead of alternating projections. [demean_coded()] is the
-#' same computation on fixed effects already coded as integers, without
-#' checks of missing values, for other packages.
+#' package instead of alternating projections. The same function serves
+#' users (fixed effects of any type, missing values removed) and packages
+#' (`coded = TRUE`: fixed effects already coded as integers, no checks
+#' beyond those that cost no more than a pass over the codes; `details =
+#' TRUE`: a list of fixed form with the number of passes, the measured
+#' error of each column and, with `fixef = TRUE`, the values of the fixed
+#' effects).
 #'
 #' **Method.** One pass over the rows sums the columns within the levels of
 #' each fixed effect; the system of the fixed effects is solved for all the
@@ -98,26 +102,83 @@
 #' or when its sums within levels are zero up to rounding (there is then
 #' nothing left to measure). A column that the fixed effects absorb (its
 #' exact demeaned values are zero) is measured against the rounding of its
-#' values instead. The corrections are subtracted from the demeaned values,
-#' so the accuracy is relative to the demeaned column even when the column
-#' is far from zero or its fixed effects are much larger than what is left.
-#' In `fixest::demean()`, `tol` bounds the change of the fixed-effect
-#' coefficients in the last iteration, which can be far from the error
-#' when convergence is slow.
+#' values instead: `tol` times `max(rms(E), eps * rms(X))`, `E` the
+#' demeaned column and `X` the column. The corrections are subtracted from
+#' the demeaned values, so the accuracy is relative to the demeaned column
+#' even when the column is far from zero or its fixed effects are much
+#' larger than what is left. In `fixest::demean()`, `tol` bounds the
+#' change of the fixed-effect coefficients in the last iteration, which can
+#' be far from the error when convergence is slow. When `tol` is not
+#' reached, `demean_xtx()` warns, unless `details = TRUE` (the result then
+#' says so in `converged` and `error`).
+#'
+#' **The shape of the result.** It follows `X` and `as.matrix`, never
+#' anything else. With `as.matrix = FALSE` the result has the shape of `X`:
+#' a vector for a vector, a matrix (with the column names) for a matrix, a
+#' data frame for a data frame, a list (with the names, each element a
+#' vector or a matrix as in `X`) for a list. With `as.matrix = TRUE` it is
+#' one matrix with a column per column of `X`, in order, named as
+#' [cbind()] names them: the names of the vectors and the column names of
+#' the matrices of a list or data frame (a vector `X` gives one column
+#' without a name). The default, `as.matrix = is.atomic(X)`, is that of
+#' `fixest::demean()`: a matrix for a vector or a matrix, a data frame or
+#' list for a data frame or list. A package that demeans a response and
+#' regressors together passes `X = list(y, X)`, without a copy into one
+#' matrix, and gets back a list of a vector and a matrix (with `as.matrix =
+#' FALSE`, or by default).
+#'
+#' **Rows, missing values and weights.** With `coded = FALSE`, rows with a
+#' missing or non-finite value in `X`, a missing value in `f`, or a missing
+#' or infinite weight are removed (`na.rm = TRUE`) or returned as rows of
+#' `NA` (`na.rm = FALSE`). Rows with a zero weight are kept, as in `fixest`:
+#' their demeaned values are their values less the fixed effects estimated
+#' on the other rows. Rows of a level whose weights are all zero (its
+#' fixed effect is not defined) are removed as missing. With `coded =
+#' TRUE` the caller guarantees complete rows: `X` and `weights` must not
+#' hold missing or infinite values (an error when the sums of squares of
+#' `X` are not finite, without saying which rows), no row is removed, rows
+#' with a zero weight are kept, and every level `1..G_k` of every fixed
+#' effect must have a row with a positive weight (an error otherwise).
+#'
+#' **The values of the fixed effects** (`fixef = TRUE`) are, for each fixed
+#' effect, a `G_k x p` matrix `A_k` (`p` the columns of `X`) such that, on
+#' the rows used, `X - E = sum_k A_k[codes_k, ]` for every column (`E` the
+#' demeaned values; rows of zero weight included). They are not unique:
+#' the normalization is that of the solver. The fixed effect with the most
+#' levels (the first of them on ties) has no reference; for each other
+#' fixed effect, the first level (the lowest code) of each connected
+#' component of its graph with the largest fixed effect is set to zero.
+#' With three or more fixed effects whose system is singular beyond those
+#' references (firms assigned round robin over years, a fixed effect nested
+#' in another), the Cholesky factorization sets the levels of its
+#' redundant pivots to zero, and conjugate gradients return a solution
+#' without a further reference. In every case the sums over the fixed
+#' effects of each row, and the differences that the data identify (two
+#' levels of a fixed effect in the same component, with two fixed effects),
+#' are unique, up to `tol`. With `coded = FALSE` the rows of `A_k` are
+#' named by the levels of the fixed effect among the rows used.
 #'
 #' **Differences with `fixest::demean()`.** Varying slopes (`slope.vars`,
 #' `slope.flag`), a formula or a fitted model as `X`, and the settings of
 #' the iterations (`fixef.algo`, `fixef.reorder`, `im_confident`) are not
-#' supported. Rows with a zero weight are treated as missing (`fixest`
-#' keeps them; [demean_coded()] keeps them too). No message reports the
-#' rows removed. The number of threads is that of 'xtx' (option
-#' `xtx.threads`). As in `fixest`, singletons are kept (their demeaned
-#' values are zero).
+#' supported (an error). No message reports the rows removed (`removed`,
+#' with `details = TRUE`). There is no warm start (the starting values of
+#' the fixed effects that `fixest` takes in the loop of `feglm()`): the
+#' direct solver needs its pass of sums, its solve and its pass of
+#' differences whatever the start, so a start would save at most one
+#' correction. A caller with values `S0` in the span of the dummies (the
+#' fixed effects of the previous iteration, `X - E`) can demean `X - S0`
+#' instead: the demeaned values are the same. As in `fixest`, singletons
+#' are kept (their demeaned values are zero).
 #'
-#' @param X A numeric vector or matrix, or a data frame or list of numeric
-#'   vectors: the variables to demean.
-#' @param f A vector, matrix, data frame or list: the fixed effects, one
-#'   per column or element, with one value per row of `X`.
+#' @param X The variables to demean: a numeric vector or matrix, or a data
+#'   frame or list of numeric vectors and matrices with the same number of
+#'   rows (integer inputs are converted to double, a copy).
+#' @param f The fixed effects, one value per row of `X`. With `coded =
+#'   FALSE`: a vector, matrix, data frame or list, one fixed effect per
+#'   column or element, of any type. With `coded = TRUE`: an integer vector
+#'   or a list of integer vectors, one per fixed effect, with codes in
+#'   `1..G_k` and no `NA` (an error otherwise).
 #' @param weights `NULL` or a numeric vector of non-negative weights, one
 #'   per row.
 #' @param tol The relative accuracy of the demeaned columns (see
@@ -125,16 +186,48 @@
 #' @param iter The maximal number of correction passes. With `iter = 0`
 #'   the columns are those of the first solve and their error is not
 #'   measured (two passes over the rows and one solve; `tol` is not used).
-#' @param na.rm Rows with a missing or non-finite value in `X`, a missing
-#'   value in `f`, or a missing or zero weight are removed from the result
-#'   (`TRUE`, the default) or kept as rows of `NA` (`FALSE`).
-#' @param as.matrix Return a matrix (the default when `X` is a vector or a
-#'   matrix), or an object like `X` (a data frame or a list).
+#' @param na.rm With `coded = FALSE`: rows that cannot be used (see *Rows*)
+#'   are removed from the result (`TRUE`) or kept as rows of `NA`
+#'   (`FALSE`). Not used with `coded = TRUE`.
+#' @param as.matrix Return one matrix (`TRUE`) or a result with the shape
+#'   of `X` (`FALSE`); see *The shape of the result*.
+#' @param coded `FALSE` (the default): `f` holds fixed effects of any type,
+#'   coded here, and rows with missing values are looked for. `TRUE`: `f`
+#'   holds integer codes and the caller guarantees complete rows.
+#' @param counts With `coded = TRUE`: `NULL`, or a list with, for each
+#'   fixed effect, the number of rows of each of its levels (a vector of
+#'   length `G_k`, whose sum is the number of rows). When given, `G_k` is
+#'   its length (else the largest code), and the rows per level are not
+#'   counted again (unweighted only: with `weights`, the weights per level
+#'   are summed whatever `counts`). Must be `NULL` with `coded = FALSE`.
+#' @param fixef Return the values of the fixed effects (see *The values of
+#'   the fixed effects*). Needs `details = TRUE`.
+#' @param details `FALSE` (the default): the demeaned values alone. `TRUE`:
+#'   a list of fixed form (see *Value*).
+#' @param nthreads `NULL` for the threads of 'xtx' (option `xtx.threads`),
+#'   or a number of threads for this call, as in [xtx::design_threads()].
+#'   The columns are independent: the result does not depend on it.
 #' @param ... Not used: an error, so that arguments of `fixest::demean()`
 #'   that are not supported do not pass silently.
-#' @return A matrix with one column per variable of `X`, with its names, or
-#'   with `as.matrix = FALSE` a data frame (a list when `X` is a plain list).
-#' @seealso [demean_coded()]
+#' @return With `details = FALSE`, the demeaned values (see *The shape of
+#'   the result*). With `details = TRUE`, a list with, always, the elements
+#'   * `x`: the demeaned values, as with `details = FALSE`;
+#'   * `fixef`: `NULL`, or with `fixef = TRUE` a list with one `G_k x p`
+#'     matrix per fixed effect (named as `f`), its columns named as those of
+#'     `x` with `as.matrix = TRUE`;
+#'   * `passes`: the passes over the rows (the sums, and each write of the
+#'     demeaned values), the same for every column (they are solved
+#'     together);
+#'   * `solves`: the solves of the system of the fixed effects;
+#'   * `converged`: `TRUE` when every column reached `tol` (`NA` with
+#'     `iter = 0`);
+#'   * `error`: for each column, in order, the root mean square of its
+#'     measured error relative to the root mean square of the demeaned
+#'     column (or to the rounding of the column, when the fixed effects
+#'     absorb it); 0 when its sums are at their rounding; `NA` with `iter =
+#'     0`;
+#'   * `removed`: the indices of the rows of `X` not used (`integer(0)`
+#'     with `coded = TRUE`).
 #' @examples
 #' set.seed(1)
 #' d <- data.frame(x = rnorm(200), y = rnorm(200),
@@ -145,195 +238,198 @@
 #' ## Frisch-Waugh-Lovell: the within estimator
 #' coef(lm(E[, "y"] ~ 0 + E[, "x"]))
 #' coef(lm_xtx(y ~ x | firm + year, d))
+#'
+#' ## For packages: coded fixed effects, a response and regressors without
+#' ## cbind(), the values of the fixed effects
+#' firm <- match(d$firm, sort(unique(d$firm)))
+#' year <- d$year
+#' r <- demean_xtx(list(y = d$y, X = cbind(x = d$x)), list(firm = firm, year = year),
+#'                 coded = TRUE, fixef = TRUE, details = TRUE)
+#' str(r)
+#' ## the fixed effects give back the columns
+#' all.equal(d$y - r$x$y, r$fixef$firm[firm, "y"] + r$fixef$year[year, "y"])
 #' @export
 demean_xtx <- function(X, f, weights = NULL, tol = 1e-10, iter = 10L, na.rm = TRUE,
-                       as.matrix = is.atomic(X), ...) {
+                       as.matrix = is.atomic(X), coded = FALSE, counts = NULL, fixef = FALSE,
+                       details = FALSE, nthreads = NULL, ...) {
     if (...length()) {
         if (any(c("slope.vars", "slope.flag") %in% ...names()))
             stop("Varying slopes are not supported.", call. = FALSE)
         stop("Unknown arguments: ", paste(...names(), collapse = ", "), call. = FALSE)
     }
-    as_matrix <- isTRUE(as.matrix)
-    cls <- NULL
-    ## xs: the inputs of the core, never bound into one matrix (a list of
-    ## columns, or the matrix or vector itself)
-    if (is.list(X) && !inherits(X, c("formula", "fixest"))) {
-        cls <- oldClass(X) %||% character(0)
-        X <- unclass(X)
-        if (!length(X) || !all(vapply(X, function(v) is.numeric(v) && is.null(dim(v)), NA)) ||
-            length(unique(lengths(X))) != 1L)
-            stop("`X` must be a list of numeric vectors of the same length.", call. = FALSE)
-        nms <- names(X)
-        xs <- lapply(X, function(v) if (is.double(v)) v else as.double(v))
-        names(xs) <- NULL
-        n <- length(xs[[1L]])
-    } else if (is.numeric(X) && length(dim(X)) <= 2L) {
-        nms <- colnames(X)
-        if (!is.double(X)) storage.mode(X) <- "double"
-        n <- NROW(X)
-        if (!is.null(dim(X)) && !is.matrix(X)) dim(X) <- c(n, 1L)
-        xs <- list(X)
-    } else {
-        stop("`X` must be a numeric vector or matrix, or a data frame or list of numeric vectors ",
-             "(formulas and fitted models are not supported).", call. = FALSE)
+    flag <- function(v, nm) {
+        if (!(isTRUE(v) || isFALSE(v))) stop(sprintf("`%s` must be TRUE or FALSE.", nm), call. = FALSE)
+        v
     }
+    ## (forced before X is released)
+    as_matrix <- flag(as.matrix, "as.matrix")
+    coded <- flag(coded, "coded")
+    fixef <- flag(fixef, "fixef")
+    details <- flag(details, "details")
+    if (fixef && !details) stop("`fixef = TRUE` needs `details = TRUE`.", call. = FALSE)
+    ## xs: the inputs of the core, never bound into one matrix (the
+    ## elements of a list or data frame, or the vector or matrix itself)
+    inp <- xf_demean_inputs(X)
     X <- NULL
-    f <- if (is.list(f)) unclass(f) else if (is.matrix(f)) unclass(as.data.frame(f)) else list(f)
-    if (!length(f) || any(lengths(f) != n))
-        stop("`f` must hold fixed effects with one value per row of `X`.", call. = FALSE)
-    if (!checkmate::test_numeric(weights, len = n, null.ok = TRUE))
-        stop(sprintf("`weights` must be NULL or a numeric vector with one value per row of `X` (%d).", n),
-             call. = FALSE)
+    xs <- inp$xs
+    n <- inp$n
     xf_check_tol_iter(tol, iter)
-    ## the rows kept: NULL for all
-    keep <- NULL
-    drop <- function(bad) if (any(bad)) keep <<- if (is.null(keep)) !bad else keep & !bad
-    for (v in f) if (anyNA(v)) drop(is.na(v))
-    if (!is.null(weights)) {
-        if (any(weights < 0, na.rm = TRUE)) stop(xf_weights_msg, call. = FALSE)
-        drop(!is.finite(weights) | weights == 0)
-        weights <- as.double(weights)
+    if (!is.null(nthreads)) {
+        if (!checkmate::test_int(nthreads))
+            stop("`nthreads` must be NULL or a number of threads.", call. = FALSE)
+        op <- options(xtx.threads = nthreads)
+        on.exit(options(op))
     }
-    rows <- function(v) if (is.matrix(v)) v[keep, , drop = FALSE] else v[keep]
-    run <- function() {
-        if (!is.null(keep) && !any(keep)) stop("0 (non-NA) cases", call. = FALSE)
-        cds <- lapply(f, function(v) {
-            if (!is.null(keep)) v <- v[keep]
-            key_codes(structure(list(v = v), class = "data.frame", row.names = .set_row_names(length(v))))
-        })
-        xf_demean(if (is.null(keep)) xs else lapply(xs, rows), lapply(cds, `[[`, "codes"),
-                  if (is.null(keep)) weights else weights[keep], tol, iter, counts = lapply(cds, `[[`, "n"))
-    }
-    ## Non-finite values of X show in the sums of the first pass (NULL):
-    ## their rows are then found and dropped, and the levels coded again.
-    ## X without them is never scanned for them.
-    res <- run()
-    if (is.null(res)) {
-        drop(Reduce(`|`, lapply(xs, function(v) !is.finite(if (is.matrix(v)) rowSums(v) else v))))
+    removed <- integer(0)
+    levels <- NULL
+    if (coded) {
+        cds <- xf_demean_codes(f, counts, n)
+        if (!is.null(weights)) {
+            if (!is.numeric(weights) || length(weights) != n || !isTRUE(min(weights) >= 0))
+                stop(sprintf("`weights` must be NULL or a numeric vector of %d non-negative weights.", n),
+                     call. = FALSE)
+            if (!is.double(weights)) weights <- as.double(weights)
+        }
+        res <- xf_demean(xs, cds, weights, tol, iter, counts = counts)
+        if (is.null(res))
+            stop("The sums of squares of `X` are not finite: missing or infinite values, which `coded = TRUE` ",
+                 "does not remove, or values that overflow.", call. = FALSE)
+    } else {
+        if (!is.null(counts)) stop("`counts` is for `coded = TRUE`.", call. = FALSE)
+        na_rm <- flag(na.rm, "na.rm")
+        f <- if (is.list(f)) unclass(f) else if (is.matrix(f)) unclass(as.data.frame(f)) else list(f)
+        if (!length(f) || any(lengths(f) != n))
+            stop("`f` must hold fixed effects with one value per row of `X`.", call. = FALSE)
+        if (!checkmate::test_numeric(weights, len = n, null.ok = TRUE))
+            stop(sprintf("`weights` must be NULL or a numeric vector with one value per row of `X` (%d).", n),
+                 call. = FALSE)
+        ## the rows kept: NULL for all
+        keep <- NULL
+        drop <- function(bad) if (any(bad)) keep <<- if (is.null(keep)) !bad else keep & !bad
+        for (v in f) if (anyNA(v)) drop(is.na(v))
+        zero <- FALSE
+        if (!is.null(weights)) {
+            if (any(weights < 0, na.rm = TRUE)) stop(xf_weights_msg, call. = FALSE)
+            weights <- as.double(weights)
+            drop(!is.finite(weights))
+            zero <- any(weights == 0, na.rm = TRUE)
+        }
+        rows <- function(v) if (is.matrix(v)) v[keep, , drop = FALSE] else v[keep]
+        run <- function() {
+            repeat {
+                if (!is.null(keep) && !any(keep)) stop("0 (non-NA) cases", call. = FALSE)
+                cds <- lapply(f, function(v) {
+                    if (!is.null(keep)) v <- v[keep]
+                    key_codes(structure(list(v = v), class = "data.frame", row.names = .set_row_names(length(v))))
+                })
+                wk <- if (is.null(keep)) weights else weights[keep]
+                ## the rows of levels whose weights are all zero: removed,
+                ## and the levels coded again
+                if (zero) {
+                    bad <- Reduce(`|`, lapply(cds, function(cd) {
+                        (group_sums(wk, cd$codes)[, 1L] == 0)[cd$codes$codes]
+                    }))
+                    if (any(bad)) {
+                        b <- logical(n)
+                        b[if (is.null(keep)) seq_len(n) else which(keep)] <- bad
+                        drop(b)
+                        next
+                    }
+                }
+                res <- xf_demean(if (is.null(keep)) xs else lapply(xs, rows), lapply(cds, `[[`, "codes"),
+                                 wk, tol, iter, counts = lapply(cds, `[[`, "n"))
+                if (!is.null(res)) res$levels <- lapply(cds, function(cd) cd$levels[[1L]])
+                return(res)
+            }
+        }
+        ## Non-finite values of X show in the sums of the first pass (NULL):
+        ## their rows are then found and dropped, and the levels coded again.
+        ## X without them is never scanned for them.
         res <- run()
+        if (is.null(res)) {
+            drop(Reduce(`|`, lapply(xs, function(v) !is.finite(if (is.matrix(v)) rowSums(v) else v))))
+            res <- run()
+        }
+        if (is.null(res)) stop("The sums of squares of `X` overflow.", call. = FALSE)
+        levels <- res$levels
+        if (!is.null(keep)) {
+            removed <- which(!keep)
+            if (!na_rm) {
+                res$x <- lapply(res$x, function(v) {
+                    out <- if (is.matrix(v)) matrix(NA_real_, n, ncol(v), dimnames = dimnames(v)) else rep(NA_real_, n)
+                    if (is.matrix(v)) out[keep, ] <- v else out[keep] <- v
+                    out
+                })
+            }
+        }
     }
-    if (is.null(res)) stop("The sums of squares of `X` overflow.", call. = FALSE)
-    if (isFALSE(res$info$converged))
-        warning(sprintf("The demeaning did not reach `tol` in %d passes (relative error %.2g).",
-                        res$info$passes, max(res$info$error)), call. = FALSE)
-    ## the result: a list of columns, or one matrix or vector (the column
-    ## names of a matrix from the pass that wrote it)
-    E <- res$x
-    res <- NULL
-    if (!is.null(keep) && !isTRUE(na.rm)) {
-        E <- lapply(E, function(v) {
-            out <- if (is.matrix(v)) matrix(NA_real_, n, ncol(v), dimnames = dimnames(v)) else rep(NA_real_, n)
-            if (is.matrix(v)) out[keep, ] <- v else out[keep] <- v
-            out
-        })
+    info <- res$info
+    if (!details) {
+        if (isFALSE(info$converged))
+            warning(sprintf("The demeaning did not reach `tol` in %d passes (relative error %.2g).",
+                            info$passes, max(info$error)), call. = FALSE)
+        return(xf_demean_shape(res$x, inp, as_matrix))
     }
-    if (is.null(cls)) {
-        E <- E[[1L]]
-        if (!is.matrix(E)) dim(E) <- c(length(E), 1L)
-        if (as_matrix) return(E)
-        E <- lapply(seq_len(ncol(E)), function(j) E[, j])
-    } else if (as_matrix) {
-        E <- do.call(cbind, E)
-        colnames(E) <- nms
-        return(E)
+    cn <- xf_demean_colnames(res$x, inp$names)
+    err <- info$error
+    names(err) <- cn
+    fe <- NULL
+    if (fixef) {
+        fe <- res$fe
+        for (k in seq_along(fe)) dimnames(fe[[k]]) <- list(levels[[k]], cn)
+        names(fe) <- names(f)
     }
-    names(E) <- nms
-    if (is.null(cls) || length(cls)) {
-        attr(E, "row.names") <- .set_row_names(length(E[[1L]]))
-        oldClass(E) <- cls %||% "data.frame"
-    }
-    E
+    list(x = xf_demean_shape(res$x, inp, as_matrix), fixef = fe, passes = info$passes, solves = info$solves,
+         converged = info$converged, error = err, removed = removed)
 }
 
-#' Demean on fixed effects coded as integers (for packages)
-#'
-#' `demean_coded()` is the computation of [demean_xtx()] on fixed effects
-#' already coded as integers, for packages that demean many times or have
-#' coded their fixed effects already (as `fixest` has). It is a stable,
-#' low-level contract: the fixed effects are not coded again, missing
-#' values are not looked for, several inputs (a response and a matrix of
-#' regressors, say) are demeaned together without being bound into one
-#' matrix, and the result has a fixed form.
-#'
-#' The caller guarantees complete rows: `x` and `weights` must not hold
-#' missing or infinite values (`demean_coded()` stops when the sums of
-#' squares of the inputs are not finite, but does not say which rows), and
-#' the codes must not be `NA` (an error). Rows with a zero weight are kept:
-#' their demeaned values are their values less the fixed effects estimated
-#' on the other rows, as in `fixest`. Every level `1..G_k` of every fixed
-#' effect must have at least one row (with a positive weight): an error
-#' otherwise.
-#'
-#' The checks are those that cost no more than a pass over the codes: the
-#' lengths, the range of the codes (one pass in C over each fixed effect),
-#' the sum of `counts`, and the sign of the weights.
-#'
-#' @param x The inputs: a double vector, a double matrix, or a list of
-#'   double vectors and matrices, all with the same number of rows
-#'   (integer inputs are converted, a copy).
-#' @param codes A list of integer vectors, one per fixed effect, each with
-#'   one code per row of `x`, in `1..G_k`. (One integer vector for one
-#'   fixed effect.)
-#' @param weights `NULL`, or a numeric vector of non-negative weights, one
-#'   per row.
-#' @param counts `NULL`, or a list with, for each fixed effect, the number
-#'   of rows of each of its levels (a vector of length `G_k`, whose sum is
-#'   the number of rows). When given, `G_k` is its length (else the largest
-#'   code), and the rows per level are not counted again (unweighted only:
-#'   with `weights`, the weights per level are summed whatever `counts`).
-#' @param tol,iter As in [demean_xtx()].
-#' @param nthreads `NULL` for the threads of 'xtx' (option `xtx.threads`),
-#'   or a number of threads for this call, as in [xtx::design_threads()].
-#' @return A list:
-#'   * `x`: the demeaned inputs, in the shapes of `x` (a vector for a
-#'     vector; a matrix, with the column names, for a matrix; a list, with
-#'     the names, for a list);
-#'   * `passes`: the passes over the rows (the sums, and each write of the
-#'     demeaned values);
-#'   * `solves`: the solves of the system of the fixed effects;
-#'   * `converged`: `TRUE` when every column reached `tol` (`NA` with
-#'     `iter = 0`);
-#'   * `error`: for each column of the inputs, in order, the root mean
-#'     square of its measured error relative to the root mean square of the
-#'     demeaned column (or to the rounding of the column, when the fixed
-#'     effects absorb it); 0 when its sums are at their rounding; `NA` with
-#'     `iter = 0`.
-#' @seealso [demean_xtx()]
-#' @examples
-#' set.seed(1)
-#' n <- 1000
-#' firm <- sample(50L, n, TRUE)
-#' year <- sample(10L, n, TRUE)
-#' y <- rnorm(n)
-#' X <- cbind(a = rnorm(n), b = rnorm(n))
-#' r <- demean_coded(list(y = y, X = X), list(firm, year))
-#' str(r)
-#' ## as demean_xtx()
-#' all.equal(r$x$X, demean_xtx(X, list(firm, year)))
-#' @export
-demean_coded <- function(x, codes, weights = NULL, counts = NULL, tol = 1e-10, iter = 10L, nthreads = NULL) {
-    if (is.object(x)) stop("`x` must be a double vector or matrix, or a list of them.", call. = FALSE)
-    single <- !is.list(x)
-    xs <- if (single) list(x) else x
-    n <- NA_integer_
+## The inputs of demean_xtx(): list(xs: a list of double vectors and
+## matrices with n rows (the elements of a list or data frame, or the
+## vector or matrix itself), n, kind ("vector", "matrix", "list" or
+## "data.frame"), names (of the elements of a list), cls (its class)).
+xf_demean_inputs <- function(X) {
+    bad <- function() stop("`X` must be a numeric vector or matrix, or a data frame or list of numeric vectors ",
+                           "and matrices with the same number of rows (formulas and fitted models are not ",
+                           "supported).", call. = FALSE)
+    if (is.list(X) && !inherits(X, c("formula", "fixest"))) {
+        kind <- if (is.data.frame(X)) "data.frame" else "list"
+        cls <- oldClass(X)
+        nms <- names(X)
+        xs <- unclass(X)
+        attributes(xs) <- NULL
+        if (!length(xs)) bad()
+    } else {
+        kind <- if (is.null(dim(X))) "vector" else "matrix"
+        cls <- nms <- NULL
+        xs <- list(X)
+    }
+    n <- NROW(xs[[1L]])
     for (b in seq_along(xs)) {
         v <- xs[[b]]
-        if (!is.numeric(v) || length(dim(v)) > 2L || is.object(v))
-            stop("`x` must be a double vector or matrix, or a list of them.", call. = FALSE)
-        if (!is.double(v)) {
-            storage.mode(v) <- "double"
+        if (!is.numeric(v) || length(dim(v)) > 2L || NROW(v) != n) bad()
+        if (is.object(v) || !is.double(v) || (!is.null(dim(v)) && !is.matrix(v))) {
+            if (is.object(v)) {
+                if (!inherits(v, "AsIs")) bad()
+                v <- unclass(v)
+            }
+            if (!is.double(v)) storage.mode(v) <- "double"
+            if (!is.null(dim(v)) && !is.matrix(v)) dim(v) <- c(n, 1L)
             xs[b] <- list(v)
         }
-        nb <- NROW(v)
-        if (is.na(n)) n <- nb
-        if (nb != n) stop("The inputs of `x` must have the same number of rows.", call. = FALSE)
     }
-    if (!length(xs) || !(n > 0L)) stop("`x` must have rows.", call. = FALSE)
+    if (!(n > 0L)) stop("`X` must have rows.", call. = FALSE)
+    list(xs = xs, n = n, kind = kind, names = nms, cls = cls)
+}
+
+## The coded FE of demean_xtx(coded = TRUE): one "xtx_codes" grouping per
+## FE, after the checks that cost no more than a pass over the codes (their
+## range, in C) and those of `counts`.
+xf_demean_codes <- function(codes, counts, n) {
     if (!is.list(codes)) codes <- list(codes)
     K <- length(codes)
     if (!K || !all(vapply(codes, is.integer, NA)) || any(lengths(codes) != n))
-        stop(sprintf("`codes` must be a list of integer vectors with one code per row of `x` (%d).", n),
-             call. = FALSE)
+        stop(sprintf("With `coded = TRUE`, `f` must be a list of integer vectors with one code per row of `X` (%d).",
+                     n), call. = FALSE)
     rg <- .Call(C_xf_codes_range, codes)
     if (!isTRUE(all(rg[1L, ] >= 1L))) stop("The codes must be in 1..G, without NA.", call. = FALSE)
     G <- rg[2L, ]
@@ -346,24 +442,46 @@ demean_coded <- function(x, codes, weights = NULL, counts = NULL, tol = 1e-10, i
             stop(sprintf("The counts of each fixed effect must sum to the number of rows (%d).", n), call. = FALSE)
         G <- lengths(counts)
     }
-    if (!is.null(weights)) {
-        if (!is.numeric(weights) || length(weights) != n || !isTRUE(min(weights) >= 0))
-            stop(sprintf("`weights` must be NULL or a numeric vector of %d non-negative weights.", n),
-                 call. = FALSE)
-        if (!is.double(weights)) weights <- as.double(weights)
+    lapply(seq_len(K), function(k) structure(list(codes = codes[[k]], G = as.integer(G[k])), class = "xtx_codes"))
+}
+
+## The names of the columns of the demeaned values E (a list of vectors and
+## matrices) bound into one matrix, as cbind() names them: the names of the
+## vectors (nms) and the column names of the matrices; NULL when none has
+## a name.
+xf_demean_colnames <- function(E, nms) {
+    cn <- unlist(lapply(seq_along(E), function(b) {
+        v <- E[[b]]
+        if (is.matrix(v)) colnames(v) %||% character(ncol(v)) else if (is.null(nms)) "" else nms[b]
+    }), use.names = FALSE)
+    if (all(cn == "")) NULL else cn
+}
+
+## The demeaned values E (a list of vectors and matrices, as the inputs
+## xs) in the shape of the result of demean_xtx(): one matrix (as_matrix),
+## or the shape of X.
+xf_demean_shape <- function(E, inp, as_matrix) {
+    kind <- inp$kind
+    if (kind %in% c("vector", "matrix")) {
+        E <- E[[1L]]
+        if (as_matrix && !is.matrix(E)) dim(E) <- c(length(E), 1L)
+        return(E)
     }
-    xf_check_tol_iter(tol, iter)
-    if (!is.null(nthreads)) {
-        op <- options(xtx.threads = nthreads)
-        on.exit(options(op))
+    if (as_matrix) {
+        if (length(E) == 1L && is.matrix(E[[1L]])) return(E[[1L]])
+        names(E) <- inp$names
+        E <- do.call(cbind, E)
+        if (!is.null(colnames(E)) && all(colnames(E) == "")) colnames(E) <- NULL
+        return(E)
     }
-    cds <- lapply(seq_len(K), function(k) structure(list(codes = codes[[k]], G = as.integer(G[k])), class = "xtx_codes"))
-    res <- xf_demean(xs, cds, weights, tol, iter, counts = counts)
-    if (is.null(res))
-        stop("The sums of squares of `x` are not finite: missing or infinite values, which demean_coded() ",
-             "does not remove, or values that overflow.", call. = FALSE)
-    list(x = if (single) res$x[[1L]] else res$x, passes = res$info$passes, solves = res$info$solves,
-         converged = res$info$converged, error = res$info$error)
+    names(E) <- inp$names
+    if (kind == "data.frame") {
+        attr(E, "row.names") <- .set_row_names(NROW(E[[1L]]))
+        oldClass(E) <- inp$cls
+    } else if (!is.null(inp$cls)) {
+        oldClass(E) <- inp$cls
+    }
+    E
 }
 
 xf_check_tol_iter <- function(tol, iter) {
@@ -371,7 +489,7 @@ xf_check_tol_iter <- function(tol, iter) {
     if (!checkmate::test_count(iter)) stop("`iter` must be a count.", call. = FALSE)
 }
 
-## The demeaning on coded FE: the core of demean_xtx() and demean_coded().
+## The demeaning on coded FE: the core of demean_xtx().
 ## X: the inputs, a list of double vectors and matrices with n rows (their
 ## columns, in order, are the p columns demeaned), or one double matrix;
 ## codes: one xtx_c_codes() grouping per FE; w: the weights (a double
@@ -384,7 +502,8 @@ xf_check_tol_iter <- function(tol, iter) {
 ## reference, at zero); info: `passes` over the rows (the sums and each
 ## write of E), `solves`, `error` (per column, the root mean square error
 ## of E relative to max(rms(E), eps rms(X)), measured by the last solve; 0
-## when the sums of the column are at their rounding; NA with iter = 0),
+## when the sums of the column are at their rounding; NA for each column
+## with iter = 0),
 ## `converged` (NA with iter = 0) and the details of the first solve).
 xf_demean <- function(X, codes, w = NULL, tol = 1e-10, iter = 10L, counts = NULL,
                       opts = xf_fe_control(), nthreads = design_threads()) {
@@ -449,6 +568,6 @@ xf_demean <- function(X, codes, w = NULL, tol = 1e-10, iter = 10L, counts = NULL
     }
     list(x = if (one) E[[1L]] else E, fe = fe,
          info = c(list(passes = 2L + steps, solves = solves,
-                       error = if (iter > 0L) ifelse(size > 0, err / size, 0) else NA_real_,
+                       error = if (iter > 0L) ifelse(size > 0, err / size, 0) else rep(NA_real_, length(floor)),
                        converged = if (iter > 0L) all(done) else NA), sol$info))
 }

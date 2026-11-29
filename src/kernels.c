@@ -386,7 +386,7 @@ SEXP xf_demean_pass(SEXP X_, SEXP fe_, SEXP w_, SEXP codes_, SEXP G_, SEXP write
 
 /* The smallest and largest code of each of a list of integer vectors (NA
    is the smallest int: a code below 1), in one pass: the check of codes
-   given by a caller (demean_coded()), and their number of levels. */
+   given by a caller (demean_xtx(coded = TRUE)), and their number of levels. */
 SEXP xf_codes_range(SEXP codes_)
 {
     if (TYPEOF(codes_) != VECSXP) error("internal error: codes must be a list");
