@@ -2,7 +2,9 @@
 
 Ideas for the fixed-effects solver that were prototyped and measured, and did
 not pay off. Kept here so they are not re-tried without new evidence. Not
-part of the package or the website.
+part of the package or the website. The prototype branches named below were
+deleted on 2026-11-29; their commits survive only in the local reflog of the
+machine they were made on, until git prunes it.
 
 ## Eliminating low-degree levels before the solve (2026-11-29)
 
