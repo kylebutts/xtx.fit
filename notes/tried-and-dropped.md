@@ -136,3 +136,25 @@ where they are not identified. Coefficients and vcov are already right
 on its own.
 
 **Scripts.** `/tmp/xtxsing/scripts/eig.R` and `probe.R` (not kept).
+
+## Memory of remote FE fits: what did not pay off (2026-11-29)
+
+Context: remote `lm_xtx()` with FE peaked above the in-memory fit (1e7
+rows, random matching, 2.7 GB RSS). Kept: N1 without the FE with few
+levels, read in chunks into one allocation, and the opt-in
+`xtx.malloc_mmap_threshold` (absorb_db.R, utils.R). Not kept:
+
+- **`malloc_trim(0)` after DuckDB scans.** A scan of a 1e7-row Parquet file
+  left 680 MB resident (glibc heap, 7 MB in use); `malloc_trim()` gave
+  back 260 MB of it, and the peak is reached before any trim anyway. Fixing
+  the mmap threshold (mallopt) removes it: 54 MB peak over the start for
+  the same scan.
+- **DuckDB `memory_limit` alone.** At 1e7 rows DuckDB itself held 0.5 to
+  0.7 GB (the crosstab table and the hash table that builds it), under
+  a 1 GB limit, so the limit changed nothing; the rest outside R was glibc
+  (above) and R. With the changes above, a 400 MB limit gives a 0.96 GB
+  peak (0.71 GB over the start) at 1e7 rows.
+- **Not tried for lack of time: keeping N1 in the database** and applying
+  R v by two SQL aggregates per conjugate-gradient iteration (R memory
+  then O(levels of the other FE)). Estimated at 1 to 3 s per iteration at
+  1e7 rows against 0.05 s in R; worth it only beyond what R can hold.

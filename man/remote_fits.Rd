@@ -96,6 +96,31 @@ the columns of the remote data. Fixed effects (\code{y ~ x | fe}, see
 rows are queries, the working weights and responses a temporary table.
 }
 
+\section{Memory}{
+
+A remote fit keeps the rows in the database. With fixed effects, R holds
+the sums within the levels of every FE but the largest, and the crosstab
+of the largest FE with those that have many levels (one entry per level
+of the largest FE and level of another that it meets, read in chunks):
+that grows with the levels of the largest FE, not with the rows. FE with
+few levels, such as years, stay out of it. The values of the largest FE
+are read at the end unless it has more than
+\code{getOption("xtx.fe_levels_max", 5e6)} levels.
+
+The rest is DuckDB's: its temporary tables and the scans of the data.
+Bound it with its memory limit, and give it a directory to spill to:
+
+\if{html}{\out{<div class="sourceCode">}}\preformatted{DBI::dbExecute(con, "SET memory_limit = '1GB'")
+DBI::dbExecute(con, "SET temp_directory = '/path/with/space'")
+}\if{html}{\out{</div>}}
+
+On Linux, the allocator of glibc keeps memory that DuckDB has freed
+(several hundred MB after one scan of a large Parquet file). Setting
+\code{options(xtx.malloc_mmap_threshold = 131072)} before the fit (or the
+environment variable \code{MALLOC_MMAP_THRESHOLD_=131072} before R starts)
+returns it to the system; it applies to the whole R session.
+}
+
 \examples{
 if (requireNamespace("duckdb", quietly = TRUE)) {
     con <- DBI::dbConnect(duckdb::duckdb())

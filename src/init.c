@@ -5,6 +5,9 @@
 
 static const R_CallMethodDef CallEntries[] = {
     {"xf_fe_components", (DL_FUNC) &xf_fe_components, 5},
+    {"xf_fe_components_rows", (DL_FUNC) &xf_fe_components_rows, 5},
+    {"xf_csc_fill", (DL_FUNC) &xf_csc_fill, 11},
+    {"xf_malloc_mmap_threshold", (DL_FUNC) &xf_malloc_mmap_threshold, 1},
     {"xf_fe_ichol", (DL_FUNC) &xf_fe_ichol, 5},
     {"xf_fe_pcg", (DL_FUNC) &xf_fe_pcg, 19},
     {"xf_fe_scan", (DL_FUNC) &xf_fe_scan, 8},

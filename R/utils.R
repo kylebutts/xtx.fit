@@ -53,3 +53,25 @@ xf_tmp_name <- function(prefix) {
     xf_tmp$i <- (xf_tmp$i %||% 0) + 1
     sprintf("%s_f%08x%s", prefix, as.integer(xf_tmp$i), xf_tmp$token)
 }
+
+## The memory of a remote fit outside R: with the allocator of glibc (Linux),
+## the blocks that DuckDB allocates and frees in a scan (256 KiB and more)
+## come, after the first ones, from the heap rather than from mmap (glibc
+## raises its mmap threshold as blocks are freed), and the heap does not
+## shrink: one scan of a Parquet file with eleven columns and 1e7 rows left
+## 680 MB resident for 7 MB in use (DuckDB 2.0, one thread), which later
+## scans reuse but the process does not get back (malloc_trim() returns
+## part of it). With the option xtx.malloc_mmap_threshold (bytes; 131072,
+## glibc's initial threshold), applied at each remote fit, allocations of
+## that size or more come from mmap and return to the system when freed.
+## Not the default: it holds for the whole R process (large R vectors come
+## from mmap too, at the cost of a system call each), which is the user's
+## call. The environment variable MALLOC_MMAP_THRESHOLD_=131072, set
+## before R starts, does the same.
+xf_malloc_tune <- function() {
+    b <- getOption("xtx.malloc_mmap_threshold")
+    if (is.null(b)) return(invisible(FALSE))
+    if (!checkmate::test_count(b) || b > .Machine$integer.max)
+        stop("Option `xtx.malloc_mmap_threshold` must be a count of bytes.", call. = FALSE)
+    invisible(.Call(C_xf_malloc_mmap_threshold, as.integer(b)))
+}

@@ -12,8 +12,9 @@
 ##
 ##   lv(big, n, s_1 .. s_p, s_z, j) the sums of w and of w [X z] within levels
 ##                                 (j: the column of the level in N1)
-##   ct(big, idx, n)               the crosstab with the levels of the others
-##                                 (idx: their index in the reduced system)
+##   ct(j, idx, n)                 the crosstab with the levels of the others
+##                                 (j: its level of the largest FE; idx: that
+##                                 of the others, in the reduced system)
 ##
 ## and every quantity the largest FE contributes is an aggregate of them:
 ##
@@ -35,13 +36,27 @@
 ##
 ## R memory grows with the coefficients, the levels of the other FE and the
 ## crosstab N1 (one entry per level of the largest FE and level of another
-## it meets, as the fit in memory holds it), from which S is formed or
-## applied by the rule of the fit in memory; not with the rows. The values of the FE are tables (xf_fe_table()): read at
+## it meets, as the fit in memory holds it, less the rows of the FE with few
+## levels, whose part of S is aggregated in the database; read in chunks
+## and held once), from which S is formed or applied by the rule of the fit
+## in memory; not with the rows. At 1e7 rows (ten regressors, individuals,
+## years and groups), the R heap peaked at 0.46 GB against 1.07 GB when N1
+## was read whole, years included, and the whole process (with DuckDB) at
+## 1.9 GB against 2.7 GB, 1.2 GB with xf_malloc_tune() (utils.R).
+## The values of the FE are tables (xf_fe_table()): read at
 ## the end when an FE has at most getOption("xtx.fe_levels_max", 5e6)
 ## levels, else left there, where the methods look them up (xf_fe_lookup()).
 ## A GLM (xf_fe_units_db(), fe_glm.R) keeps them there during its
 ## iterations: the linear predictor looks them up, and step halving
 ## averages the tables.
+
+## The entries of the crosstab N1 read per statement, on average (option
+## xtx.fe_n1_chunk, internal: for the tests): N1 is built from chunks of its
+## columns, each held twice while it is built (its columns read, then its
+## place in N), so that R holds N1 and one chunk, 2^22 entries of 16 bytes,
+## not N1 twice. A chunk is a scan of the crosstab in the database (0.05 to
+## 0.1 s per 1e7 entries).
+xf_n1_chunk <- function() max(1, getOption("xtx.fe_n1_chunk", 2^22))
 
 ## The scalar SQL expression of a key (xtx::design_key(): one SQL column
 ## per variable): the column itself, or one sort key for several variables,
@@ -172,18 +187,56 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
     keep <- integer(0)
     if (m > 0L) {
         ct <- tmp("ct")
-        ## (r: the entry over the weight of its level of the largest FE,
-        ## N1 D1^-1)
-        ex("CREATE TEMPORARY TABLE %s AS SELECT c.big, c.idx, c.n, c.n / l.n AS r, l.j FROM (%s) AS c JOIN %s AS l USING (big)", ct,
+        ## (the levels of the largest FE by their column j of N1, not their
+        ## key: (j, idx, n), 16 bytes an entry, whatever the key)
+        ex("CREATE TEMPORARY TABLE %s AS SELECT l.j, CAST(c.idx AS INTEGER) AS idx, c.n FROM (%s) AS c JOIN %s AS l USING (big)", ct,
            paste(vapply(others, function(k) {
                sprintf("SELECT v.%s AS big, l.idx AS idx, SUM(v.w) AS n FROM %s AS v JOIN %s AS l ON v.%s = l.key GROUP BY 1, 2",
                        kb, v, lev[[k]]$table, kn[k])
            }, ""), collapse = " UNION ALL "), lv)
+        ## The other FE with few levels ("small": at most
+        ## getOption("xtx.fe_small_max", 100), and their levels times m at
+        ## most G_1, such as years): their block of N1, at least one entry
+        ## per level of the largest FE (with random matching, half of N1 for
+        ## the years of a panel of ten years; 85% with low mobility), is
+        ## not read. Their columns of S = N1' D1^-1 N1 (m x m_s, the m_s
+        ## levels of the small FE) are aggregates in the database, from the
+        ## crosstab of each level of the largest FE with those levels
+        ## (y_t: one column per level t, a pivot of their block of ct), in
+        ## the scan of P1:
+        ##
+        ##   S[, t] = sum_i N_i. y_it / n_i,
+        ##
+        ## and are subtracted from A, so that R = A - S is the same matrix
+        ## with N1 less those rows: its blocks of the small FE dense (m_s x m
+        ## entries, no more than G_1), the rest from the N1 read. Their
+        ## reference levels follow from the pattern of S (two levels of an
+        ## FE are linked through a level of the largest FE when their entry
+        ## of S is not zero).
+        ## (the small FE are the last of `others`, which has the FE in
+        ## decreasing order of levels)
+        small <- G[others] <= getOption("xtx.fe_small_max", 100) & G[others] * as.double(m) <= G[ib]
+        mL <- sum(G[others][!small])
+        ys <- mL + seq_len(m - mL)
         ## P1 = N1' D1^-1 B1
-        p1 <- q("SELECT c.idx, %s FROM %s AS c JOIN %s AS l USING (big) GROUP BY 1",
-                paste(sprintf("SUM(c.r * l.%s)", sc), collapse = ", "), ct, lv)
+        ## (c.n / l.n: N1 D1^-1)
+        p1 <- if (!length(ys)) {
+            q("SELECT c.idx, COUNT(*) AS ne, %s FROM %s AS c JOIN %s AS l USING (j) GROUP BY 1",
+              paste(sprintf("SUM((c.n / l.n) * l.%s) AS p_%s", sc, sc), collapse = ", "), ct, lv)
+        } else {
+            q("WITH y AS (SELECT j, %s FROM %s WHERE idx > %d GROUP BY 1) SELECT c.idx, COUNT(*) AS ne, %s, %s FROM %s AS c JOIN %s AS l USING (j) JOIN y USING (j) GROUP BY 1",
+              paste(sprintf("SUM(CASE WHEN idx = %d THEN n ELSE 0 END) AS y%d", ys, ys), collapse = ", "), ct, mL,
+              paste(sprintf("SUM((c.n / l.n) * l.%s) AS p_%s", sc, sc), collapse = ", "),
+              paste(sprintf("SUM((c.n / l.n) * y.y%d) AS t%d", ys, ys), collapse = ", "), ct, lv)
+        }
         P1 <- matrix(0, m, px + 1L)
-        P1[p1$idx, ] <- as.matrix(p1[-1L])
+        P1[p1$idx, ] <- as.matrix(p1[sprintf("p_%s", sc)])
+        Ss <- matrix(0, m, length(ys))
+        ## (the entries of N1 read, and those not read, of the small FE)
+        nL <- sum(as.double(p1$ne[p1$idx <= mL]))
+        ns <- sum(as.double(p1$ne[p1$idx > mL]))
+        if (length(ys)) Ss[p1$idx, ] <- as.matrix(p1[sprintf("t%d", ys)])
+        rm(p1)
         ## B_r - P1
         Brr <- unname(do.call(rbind, lapply(lev[others], `[[`, "B"))) - P1
         ## A = blockdiag(n) + the crosstabs of the other FE with each other
@@ -196,6 +249,20 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
             ai <- c(ai, cc$i)
             aj <- c(aj, cc$j)
             ax <- c(ax, cc$x)
+        }
+        ## (the weights of the levels, the diagonal of A: what is at rounding
+        ## level in R is relative to them, xf_fe_reduced())
+        dA <- ax[seq_len(m)]
+        ## less the columns of S of the small FE (lower triangle: row t of a
+        ## small FE, columns g <= t)
+        if (length(ys)) {
+            gi <- rep.int(seq_len(m), length(ys))
+            ti <- rep(ys, each = m)
+            nz <- which(gi <= ti & as.vector(Ss) != 0)
+            ai <- c(ai, ti[nz])
+            aj <- c(aj, gi[nz])
+            ax <- c(ax, -as.vector(Ss)[nz])
+            rm(gi, ti, nz)
         }
         ## The crosstab N1 (one entry per level of the largest FE and level
         ## of another it meets), read as the fit in memory holds it; the
@@ -212,17 +279,59 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         ## sum of that block of N1, with no other read. Reading (j, idx, n)
         ## without a join or a weight per entry: about 30% less data than
         ## (j, idx, n, nb) and no window over lv; Arrow was no faster.)
-        nt <- q("SELECT j, CAST(idx AS INTEGER) AS idx, n FROM %s", ct)
-        N <- Matrix::sparseMatrix(i = nt$idx, j = nt$j, x = nt$n, dims = c(m, G[ib]), repr = "C")
-        rm(nt)
-        d1 <- 1 / Matrix::colSums(N[block == 1L, , drop = FALSE])
+        ## (its compressed columns built from the columns read, which are
+        ## then dropped: N1 is held at most twice, by the columns read and
+        ## by N, and its blocks are not copied: xf_csc_build() in
+        ## src/fe_solver.c)
+        ## (without the small FE; none but small FE: no N1, R = A - S)
+        ## (in chunks of its columns when it is large, xf_n1_chunk() entries
+        ## each on average, each sorted into its place in N, which is
+        ## allocated once, xf_csc_fill() in src/fe_solver.c: N1 is held once,
+        ## and a chunk twice)
+        if (mL > 0L) {
+            nc <- max(1, ceiling(nL / xf_n1_chunk()))
+            cuts <- unique(round(seq(0, G[ib], length.out = nc + 1L)))
+            Np <- integer(G[ib] + 1L)
+            Ni <- integer(nL)
+            Nx <- numeric(nL)
+            cs <- numeric(G[ib])
+            pos <- 0
+            for (h in seq_len(length(cuts) - 1L)) {
+                j0 <- cuts[h]
+                j1 <- cuts[h + 1L]
+                where <- c(if (length(ys)) sprintf("idx <= %d", mL), if (length(cuts) > 2L) sprintf("j > %d AND j <= %d", j0, j1))
+                nt <- q("SELECT j, idx, n FROM %s%s", ct, if (length(where)) paste0(" WHERE ", paste(where, collapse = " AND ")) else "")
+                b <- .Call(C_xf_csc_fill, nt$idx, nt$j, nt$n, m, as.integer(j0), as.integer(j1 - j0), 1L,
+                           G[others[1L]], Ni, Nx, pos)
+                pos <- pos + nrow(nt)
+                rm(nt)
+                Np[j0 + seq_len(j1 - j0) + 1L] <- b[[1L]]
+                cs[j0 + seq_len(j1 - j0)] <- b[[2L]]
+                rm(b)
+            }
+            if (pos != nL) stop("internal error: the crosstab has fewer entries than counted", call. = FALSE)
+            N <- xf_csc(Np, Ni, Nx, c(m, G[ib]))
+            rm(Np, Ni, Nx)
+            d1 <- 1 / cs
+            rm(cs)
+        } else {
+            N <- xf_csc(0L, integer(0), numeric(0), c(m, 0L))
+            d1 <- numeric(0)
+        }
         ## the reference levels: one per connected set of levels of each
         ## other FE (levels that a level of the largest FE links: the rows of
         ## N1 of that FE)
         ref <- integer(0)
         ncomp <- integer(length(others))
+        bo <- c(0L, cumsum(G[others]))
         for (u in seq_along(others)) {
-            comp <- xf_fe_components(N[block == u, , drop = FALSE])
+            comp <- if (small[u]) {
+                lu <- (bo[u] + 1L):bo[u + 1L]
+                e <- which(Ss[lu, lu - mL, drop = FALSE] != 0, arr.ind = TRUE)
+                .Call(C_xf_fe_components, e[, 1L] - 1L, e[, 2L] - 1L, rep(1, nrow(e)), length(lu), length(lu))
+            } else {
+                .Call(C_xf_fe_components_rows, N@p, N@i, N@x, bo[u] + 1L, bo[u + 1L])
+            }
             ncomp[u] <- max(comp)
             ref <- c(ref, which(block == u)[!duplicated(comp)])
         }
@@ -231,7 +340,12 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         A <- Matrix::sparseMatrix(i = ai, j = aj, x = ax, dims = c(m, m), repr = "C")[keep, keep, drop = FALSE]
         map <- rep(-1L, m)
         map[keep] <- seq_len(mk) - 1L
-        rs <- xf_fe_reduced(A, N, map, d1, mk, opts)
+        rm(Ss, ai, aj, ax)
+        ## (the bound of the rule is that of the whole of N1, as in memory:
+        ## without its entries of the small FE, a formed R with their dense
+        ## rows would be given up for one applied without being formed, which
+        ## with low mobility takes more iterations and a refinement pass more)
+        rs <- xf_fe_reduced(A, N, map, d1, mk, opts, dA[keep], nnz = length(N@x) + ns)
         ## (less the levels at rounding level)
         keep <- keep[rs$use]
         cache <- new.env(parent = emptyenv())
@@ -286,7 +400,7 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         rs <- sc[resp]
         if (m > 0L) {
             DBI::dbWriteTable(con, fo, data.frame(idx = seq_len(m), val = fe), temporary = TRUE, overwrite = TRUE)
-            ex("CREATE OR REPLACE TEMPORARY TABLE %s AS SELECT l.big AS key, (l.%s - (%s) - COALESCE(t.v, 0)) / l.n AS val FROM %s AS l LEFT JOIN (SELECT c.big, SUM(c.n * f.val) AS v FROM %s AS c JOIN %s AS f USING (idx) GROUP BY 1) AS t USING (big)",
+            ex("CREATE OR REPLACE TEMPORARY TABLE %s AS SELECT l.big AS key, (l.%s - (%s) - COALESCE(t.v, 0)) / l.n AS val FROM %s AS l LEFT JOIN (SELECT c.j, SUM(c.n * f.val) AS v FROM %s AS c JOIN %s AS f USING (idx) GROUP BY 1) AS t USING (j)",
                fe1, rs, lin(b, "l.s_"), lv, ct, fo)
         } else {
             ex("CREATE OR REPLACE TEMPORARY TABLE %s AS SELECT l.big AS key, (l.%s - (%s)) / l.n AS val FROM %s AS l", fe1, rs,
@@ -355,7 +469,7 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         gn <- sprintf("g%d", xi)
         if (m > 0L) {
             DBI::dbWriteTable(con, zx, stats::setNames(data.frame(seq_len(m), Z[, xi, drop = FALSE]), c("idx", gn)), temporary = TRUE)
-            ex("CREATE TEMPORARY TABLE %s AS SELECT l.big, %s FROM %s AS l LEFT JOIN (SELECT c.big, %s FROM %s AS c JOIN %s AS f USING (idx) GROUP BY 1) AS t USING (big)",
+            ex("CREATE TEMPORARY TABLE %s AS SELECT l.big, %s FROM %s AS l LEFT JOIN (SELECT c.j, %s FROM %s AS c JOIN %s AS f USING (idx) GROUP BY 1) AS t USING (j)",
                gam, paste(sprintf("(l.s_%s - COALESCE(t.%s, 0)) / l.n AS %s", xn, gn, gn), collapse = ", "), lv,
                paste(sprintf("SUM(c.n * f.%s) AS %s", gn, gn), collapse = ", "), ct, zx)
         } else {
