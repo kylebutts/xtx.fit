@@ -377,3 +377,25 @@ expect_error(lm_xtx(y ~ x - 1, dov, weights = rep(2^600, 4), compress = TRUE), "
 ## a fit on a data frame with a factor (formerly in xtx's test_alloc.R)
 d <- data.frame(y = rnorm(20), g = factor(rep(c("p", "q"), 10)))
 expect_equal(coef(lm_xtx(y ~ g, d)), coef(lm(y ~ g, d)), tolerance = 1e-12)
+
+# The centering decision of a least squares fit comes from the sums of its
+# own cross-product (xf_fe_centered(), xtx::design_center(moments =)): a
+# fit that is not centered computes its moments once, a centered one once
+# more on the centered design; with fixed effects too. The coefficients
+# are those of lm().
+count <- new.env()
+trace("design_moments", bquote(assign("n", get("n", .(count)) + 1L, envir = .(count))), where = asNamespace("xtx.fit"), print = FALSE)
+set.seed(12)
+dmo <- data.frame(y = rnorm(300), x = rnorm(300), b = rnorm(300) + 50, id = sample(10, 300, TRUE), w = runif(300))
+moments_of <- function(expr) {
+    count$n <- 0L
+    force(expr)
+    count$n
+}
+expect_identical(moments_of(lm_xtx(y ~ x, dmo, compress = FALSE)), 1L)
+expect_identical(moments_of(lm_xtx(y ~ x, dmo, weights = w, compress = FALSE)), 1L)
+expect_identical(moments_of(lm_xtx(y ~ x + b, dmo, compress = FALSE)), 2L)
+expect_identical(moments_of(lm_xtx(y ~ x | id, dmo)), 1L)
+expect_identical(moments_of(lm_xtx(y ~ x + b | id, dmo)), 2L)
+expect_equal(coef(lm_xtx(y ~ x + b, dmo, weights = w)), coef(lm(y ~ x + b, dmo, weights = w)), tolerance = 1e-10)
+untrace("design_moments", where = asNamespace("xtx.fit"))

@@ -294,25 +294,42 @@ xf_fe_cluster <- function(est, cl, we) {
 ## covariance when `cluster`.
 xf_fe_estimate <- function(x, cols, tol, cluster) {
     opts <- xf_fe_control()
-    xf_fe_centered(x, cols, opts$center, function(x, cols) {
-        est <- xf_fe_core(x, cols, tol, opts)
+    xf_fe_centered(x, cols, opts$center, function(x, cols, mo = NULL) {
+        est <- xf_fe_core(x, cols, tol, opts, mo = mo)
         if (cluster) est <- xf_fe_cluster(est, cols$cl, est$we)
         list(est = est)
-    })$est
+    }, moments = TRUE)$est
 }
 
 ## A fit with FE on the design with numeric variables centered, when that
 ## is an exact transform of the design (design_center(), with the columns
-## `cols` of the rows carried over to it), else on the design. run(x, cols)
-## fits a design and returns a list with `est`, a fit of xf_fe_core(), which
-## is mapped back to the design (xf_fe_uncenter(); when the aliased columns
-## do not allow it, the design itself is fitted).
-xf_fe_centered <- function(x, cols, center, run) {
-    ctr <- if (center) design_center(x, cols)
+## `cols` of the rows carried over to it), else on the design. run(x, cols,
+## mo) fits a design and returns a list with `est`, a fit of xf_fe_core(),
+## which is mapped back to the design (xf_fe_uncenter(); when the aliased
+## columns do not allow it, the design itself is fitted).
+##
+## `moments`: whether run() is a least squares fit of z on x with weights
+## w (those of `cols`), whose moments X'WX (xf_fe_design_moments()) decide
+## the centering: the mean and spread of each numeric variable that is a
+## column come from its sums in X'WX (design_center()), not from another
+## pass over the rows. When no centering applies (the common case), run()
+## receives those moments as `mo` and computes no others: one pass over
+## the rows. When it applies, the centered design has moments of its own
+## (two passes, as when the decision came from a sample of rows). A remote
+## design decides from a sample of rows and never computes them here.
+## Without `moments` (the steps of a GLM, whose weights change), mo is
+## NULL and the decision comes from a sample of rows.
+xf_fe_centered <- function(x, cols, center, run, moments = FALSE) {
+    mo <- NULL
+    get <- if (moments) function() {
+        if (is.null(mo)) mo <<- xf_fe_design_moments(x, cols)
+        mo$xtx
+    }
+    ctr <- if (center) design_center(x, cols, moments = get)
     if (!is.null(ctr)) {
         r <- run(ctr$x, ctr$cols)
         r$est <- xf_fe_uncenter(r$est, ctr)
         if (!is.null(r$est)) return(r)
     }
-    run(x, cols)
+    run(x, cols, mo)
 }

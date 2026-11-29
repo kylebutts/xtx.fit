@@ -155,7 +155,7 @@ xf_fe_glm <- function(call, env, formula, family, data, control, contrasts, mode
 ## and the FE values fe of the fit, and the cluster covariance), fe_iter).
 xf_fe_glm_estimate <- function(x, cols, family, cf, control) {
     opts <- xf_fe_control()
-    xf_fe_centered(x, cols, opts$center, function(x, cols) {
+    xf_fe_centered(x, cols, opts$center, function(x, cols, mo = NULL) {
         ck <- xf_glm_checks(cols, cf, NULL)
         ## aliasing: fixest's criterion, with feglm()'s collin.tol = 1e-9
         db <- !is.null(cols$keys)

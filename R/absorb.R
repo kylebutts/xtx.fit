@@ -718,14 +718,14 @@ xf_fe_resid <- function(x, z, w, codes, xcols, b, fe, resp, sums) {
 ## `fe_dof_exact` (xf_fe_dof()), `df.residual`, `nobs`, `tss` (of z around
 ## its weighted mean), `tss_within` (after the FE), `info` (solver details),
 ## `we` (the weighted residuals) and `absorb` (the operator).
-xf_fe_core <- function(x, cols, tol, opts, resid_final = TRUE, fe_read = TRUE) {
+xf_fe_core <- function(x, cols, tol, opts, resid_final = TRUE, fe_read = TRUE, mo = NULL) {
     ## (the FE: codes, or keys when the largest FE stays in the database)
     nofe <- !length(cols$codes) && !length(cols$keys)
     xcols <- xf_xcols(x, !nofe)
     px <- length(xcols)
     xi <- seq_len(px)
     n <- NROW(x)
-    mo <- xf_fe_moments(x, cols$z, cols$w, xcols, n, centered = !nofe)
+    mo <- xf_fe_moments(mo %||% xf_fe_design_moments(x, cols), xcols)
     ## (remote data whose rows came without codes: the largest FE stays in
     ## the database, absorb_db.R)
     A <- if (!is.null(cols$keys)) xf_absorb_db(x, cols$z, cols$w, cols$keys, opts, xcols)
@@ -845,13 +845,20 @@ xf_fe_suspects <- function(x, cols, A, xcols, M, scale, dxx, tol) {
     list(band = band, recheck = recheck)
 }
 
+## The moments of the design x of a fit with FE (xtx::design_moments()):
+## those of its response z and weights w (`cols`, w NULL for none) on all
+## its columns and, with FE, the total sum of squares of z around its
+## weighted mean (remotely one more scan: fits without FE take their sums
+## of squares from the moments).
+xf_fe_design_moments <- function(x, cols) {
+    nofe <- !length(cols$codes) && !length(cols$keys)
+    design_moments(x, cols$z, cols$w, NROW(x), centered = !nofe)
+}
+
 ## The moments of a fit with FE: M = [X z]'W[X z] on the columns xcols of
-## x and the response z (weights w, NULL for none; n rows), and, with
-## `centered`, the total sum of squares of z around its weighted mean
-## (remotely one more scan: fits without FE take their sums of squares from
-## M).
-xf_fe_moments <- function(x, z, w, xcols, n, centered = TRUE) {
-    mo <- design_moments(x, z, w, n, centered = centered)
+## x, from those of xf_fe_design_moments() (`mo`), and the total sum of
+## squares `tss`.
+xf_fe_moments <- function(mo, xcols) {
     xtx <- unname(mo$xtx)
     xty <- unname(mo$xty)[, 1L]
     if (!all(is.finite(xtx)) || !all(is.finite(xty))) stop("NA/NaN/Inf in 'x'", call. = FALSE)

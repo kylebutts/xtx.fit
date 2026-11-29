@@ -39,9 +39,9 @@ xf_wls <- function(x, z, w = NULL, tol = 1e-10, intercept = TRUE, sums = TRUE, c
                     mss = 0, intercept = intercept))
     }
     opts <- xf_fe_control()
-    est <- xf_fe_centered(x, list(z = z, w = w, codes = list()), center && opts$center, function(x, cols) {
-        list(est = xf_fe_core(x, cols, tol, opts, resid_final = sums))
-    })$est
+    est <- xf_fe_centered(x, list(z = z, w = w, codes = list()), center && opts$center, function(x, cols, mo = NULL) {
+        list(est = xf_fe_core(x, cols, tol, opts, resid_final = sums, mo = mo))
+    }, moments = TRUE)$est
     V <- est$bread
     dimnames(V) <- list(cn, cn)
     out <- list(coefficients = stats::setNames(est$b, cn), rank = est$rank, cov.unscaled = V, tol = tol)
