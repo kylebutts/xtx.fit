@@ -242,3 +242,111 @@ SEXP xf_binomial_ll(SEXP m_, SEXP y_, SEXP w_, SEXP mu_)
     UNPROTECT(1);
     return out;
 }
+
+/* One pass of demean_xtx() (R/demean.R) over the rows of X (n x p), with K
+   groupings (codes 1..G_k), the values fe_k of their levels (G_k x p; NULL
+   for zero) and weights w (NULL for 1):
+
+     E = X - F_1 fe_1 - ... - F_K fe_K,
+
+   and in the same pass the sums of w E within the levels of each grouping
+   (Be_k = F_k'WE, G_k x p) and the sums of w E^2 of the columns.  write: 0
+   only the sums (E is not kept), 1 E is a new matrix (with the column
+   names of X), 2 E replaces X (in place: the caller owns X).  list(E or NULL, Be, sums of squares).
+
+   Column by column (each column has its own sums: the columns run on
+   several threads without sharing any, with the results of one thread),
+   in chunks of rows that stay in the first cache, so that every loop over
+   a chunk reads or writes one grouping: a gather or a scatter the compiler
+   unrolls, whatever K. */
+#define XF_DEMEAN_CHUNK 512
+
+SEXP xf_demean_pass(SEXP X_, SEXP fe_, SEXP w_, SEXP codes_, SEXP G_, SEXP write_, SEXP nthreads_)
+{
+    if (!isReal(X_) || !isMatrix(X_)) error("internal error: X must be a double matrix");
+    R_xlen_t n = nrows(X_);
+    int p = ncols(X_), K = LENGTH(codes_), write = asInteger(write_);
+    if (TYPEOF(G_) != INTSXP || LENGTH(G_) != K) error("internal error: one G per grouping");
+    if (!isNull(fe_) && LENGTH(fe_) != K) error("internal error: one matrix of values per grouping");
+    if (!isNull(w_) && (!isReal(w_) || XLENGTH(w_) != n)) error("internal error: one weight per row");
+    if (isNull(fe_) && write) error("internal error: nothing to subtract");
+    const int *G = INTEGER_RO(G_);
+    const double *w = isNull(w_) ? NULL : REAL_RO(w_);
+    const double *X = REAL_RO(X_);
+    SEXP out = PROTECT(allocVector(VECSXP, 3));
+    double *E = NULL;
+    if (write == 1) {
+	SEXP E_ = SET_VECTOR_ELT(out, 0, allocMatrix(REALSXP, n, p));
+	E = REAL(E_);
+	/* (with the column names of X: set later, they would copy E) */
+	SEXP dn = getAttrib(X_, R_DimNamesSymbol);
+	if (!isNull(dn) && !isNull(VECTOR_ELT(dn, 1))) {
+	    SEXP d2 = PROTECT(allocVector(VECSXP, 2));
+	    SET_VECTOR_ELT(d2, 1, VECTOR_ELT(dn, 1));
+	    setAttrib(E_, R_DimNamesSymbol, d2);
+	    UNPROTECT(1);
+	}
+    }
+    if (write == 2) E = REAL(SET_VECTOR_ELT(out, 0, X_));
+    SEXP Be_ = SET_VECTOR_ELT(out, 1, allocVector(VECSXP, K));
+    double *ss = REAL(SET_VECTOR_ELT(out, 2, allocVector(REALSXP, p)));
+    int nk = K > 0 ? K : 1;
+    const int **codes = (const int **) R_alloc(nk, sizeof(int *));
+    const double **fe = (const double **) R_alloc(nk, sizeof(double *));
+    double **Be = (double **) R_alloc(nk, sizeof(double *));
+    for (int k = 0; k < K; k++) {
+	SEXP ck = VECTOR_ELT(codes_, k);
+	if (XLENGTH(ck) != n) error("internal error: one code per row");
+	xf_check_codes(ck, G[k]);
+	codes[k] = INTEGER_RO(ck);
+	fe[k] = NULL;
+	if (!isNull(fe_)) {
+	    SEXP fk = VECTOR_ELT(fe_, k);
+	    if (!isReal(fk) || XLENGTH(fk) != (R_xlen_t) G[k] * p) error("internal error: one value per level and column");
+	    fe[k] = REAL_RO(fk);
+	}
+	Be[k] = REAL(SET_VECTOR_ELT(Be_, k, allocMatrix(REALSXP, G[k], p)));
+	memset(Be[k], 0, sizeof(double) * (size_t) G[k] * p);
+    }
+    /* (a negative count -T forces T threads, for the tests) */
+    int req = asInteger(nthreads_);
+    int T = xf_worker_count(req < 0 ? -req : req, p);
+    if (req > 0 && (double) n * p * (K + 1) < XF_RED_MIN_WORK * T) T = 1;
+#ifdef _OPENMP
+#pragma omp parallel for num_threads(T) schedule(dynamic, 1)
+#endif
+    for (int j = 0; j < p; j++) {
+	const double *x = X + (R_xlen_t) j * n;
+	double *e = E ? E + (R_xlen_t) j * n : NULL;
+	double buf[XF_DEMEAN_CHUNK], s = 0.0;
+	for (R_xlen_t i0 = 0; i0 < n; i0 += XF_DEMEAN_CHUNK) {
+	    int m = (int) (n - i0 < XF_DEMEAN_CHUNK ? n - i0 : XF_DEMEAN_CHUNK);
+	    memcpy(buf, x + i0, sizeof(double) * (size_t) m);
+	    for (int k = 0; k < K && fe[k]; k++) {
+		const double *a = fe[k] + (R_xlen_t) j * G[k] - 1;
+		const int *c = codes[k] + i0;
+		for (int i = 0; i < m; i++) buf[i] -= a[c[i]];
+	    }
+	    if (e) memcpy(e + i0, buf, sizeof(double) * (size_t) m);
+	    /* w e, summed within levels; e (w e) summed over the rows */
+	    if (w) {
+		const double *wi = w + i0;
+		for (int i = 0; i < m; i++) {
+		    double we = wi[i] * buf[i];
+		    s += we * buf[i];
+		    buf[i] = we;
+		}
+	    } else {
+		for (int i = 0; i < m; i++) s += buf[i] * buf[i];
+	    }
+	    for (int k = 0; k < K; k++) {
+		double *b = Be[k] + (R_xlen_t) j * G[k] - 1;
+		const int *c = codes[k] + i0;
+		for (int i = 0; i < m; i++) b[c[i]] += buf[i];
+	    }
+	}
+	ss[j] = s;
+    }
+    UNPROTECT(1);
+    return out;
+}
