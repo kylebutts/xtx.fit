@@ -84,7 +84,9 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
     K <- length(keys)
     owner <- new.env(parent = emptyenv())
     cols <- c(list(z = z), if (!is.null(w)) list(w = w), stats::setNames(keys, sprintf("k%d", seq_len(K))))
-    if (px) cols <- c(list(x = xf_mult(x, diag(ncol(x))[, xcols, drop = FALSE])), cols)
+    ## (the columns of X as such, not products with unit vectors, whose SQL
+    ## adds every other variable times zero in each scan)
+    if (px) cols <- c(list(x = design_columns(x, xcols)), cols)
     rel <- xtx::design_relation(x, cols)
     con <- rel$con
     tmp <- xf_db_tables(con, owner)
@@ -296,22 +298,32 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
             return(list(rss = r$rss, xte = if (px && sums) as.numeric(unlist(r[sprintf("xe_%s", xn)])) else numeric(0),
                         Be = list(numeric(0))))
         }
+        ## One grouping set per other FE: every set computes every sum, so the
+        ## totals (rss, X'We) are those of the sets of the FE with the fewest
+        ## levels, added up in the order of its levels, not a set of their
+        ## own (the sums over every row once more: at 1e7 rows, ten columns
+        ## and two other FE, 1.1 s against 1.6 s for the scan).
         ids <- sprintf("i%d", others)
-        r <- q("WITH r AS (SELECT %s, v.w, %s%s AS e FROM %s) SELECT %s, GROUPING(%s) AS g, SUM(w * e) AS se, SUM(w * e * e) AS rss%s FROM r GROUP BY GROUPING SETS ((), %s)",
+        L <- length(others)
+        r <- q("WITH r AS (SELECT %s, v.w, %s%s AS e FROM %s) SELECT %s, GROUPING(%s) AS g, SUM(w * e) AS se, SUM(w * e * e) AS rss%s FROM r GROUP BY GROUPING SETS (%s)",
                paste(sprintf("l%d.idx AS i%d", others, others), collapse = ", "),
                if (px) paste0(paste(sprintf("v.%s", xn), collapse = ", "), ", ") else "", e_sql(b, resp), from,
                paste(ids, collapse = ", "), paste(ids, collapse = ", "),
                if (px) paste0(", ", paste(sprintf("SUM(w * e * %s) AS xe_%s", xn, xn), collapse = ", ")) else "",
                paste(sprintf("(%s)", ids), collapse = ", "))
-        ## (the total: every grouping column aggregated away)
-        all <- r$g == 2^length(others) - 1
+        ## (GROUPING(): one bit per FE, the first the highest, set when the
+        ## FE is aggregated away: in the set of an FE, every bit but its own)
+        of <- function(j) which(r$g == 2^L - 1 - 2^(L - j))
         Be <- numeric(m)
-        for (k in others) {
-            ik <- r[[sprintf("i%d", k)]]
-            rows <- !all & !is.na(ik)
-            Be[ik[rows]] <- r$se[rows]
+        for (j in seq_len(L)) {
+            rows <- of(j)
+            Be[r[[ids[j]]][rows]] <- r$se[rows]
         }
-        list(rss = r$rss[all], xte = if (px) as.numeric(unlist(r[all, sprintf("xe_%s", xn), drop = FALSE])) else numeric(0),
+        js <- which.min(G[others])
+        rows <- of(js)
+        rows <- rows[order(r[[ids[js]]][rows])]
+        total <- function(nm) sum(r[[nm]][rows])
+        list(rss = total("rss"), xte = if (px) vapply(sprintf("xe_%s", xn), total, 0, USE.NAMES = FALSE) else numeric(0),
              Be = list(Be))
     }
     ## The cluster scores sum_{i in c} w_i e_i (MX)_i, with (MX)_i the row of

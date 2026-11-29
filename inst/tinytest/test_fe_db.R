@@ -89,6 +89,43 @@ expect_equal(unname(sort(DBI::dbGetQuery(con, sprintf("SELECT * FROM %s", unclas
              unname(sort(fitted(m))), tolerance = 1e-8)
 test_con_done(con)
 
+## The statements: the columns of the design are read as such
+## (xtx::design_columns(): no variable times zero added to each column, as
+## products with unit vectors would), and the residual pass has one grouping
+## set per other FE, the totals (rss, X'We) taken from the sets of the FE
+## with the fewest levels: with one, two or three other FE the residual sum
+## of squares and the fit are those in memory, with a factor and an
+## interaction among the columns too
+dq <- d
+dq$f <- factor(sample(c("a", "b", "c"), n, TRUE))
+dq$g4 <- sample(4, n, TRUE)
+DBI::dbWriteTable(con, "dq", dq)
+for (fo in list(y ~ x1 + x2 | id, y ~ x1 + x2 | id + firm, y ~ x1 + x2 | id + firm + yr, y ~ x1 + x2 | id + firm + yr + g4,
+                y ~ x2 * f + x1 | id + yr)) {
+    info <- deparse(fo)
+    m <- lm_xtx(fo, dq, weights = w)
+    sql <- character()
+    op <- options(xtx.remote_debug = TRUE, xtx.fe_refine = 2L)
+    a <- withCallingHandlers(lm_xtx(fo, con, table = "dq", weights = w), message = function(msg) {
+        sql <<- c(sql, conditionMessage(msg))
+        invokeRestart("muffleMessage")
+    })
+    options(op)
+    expect_equal(coef(a), coef(m), tolerance = 1e-9, info = info)
+    expect_equal(a$rss, m$rss, tolerance = 1e-10, info = info)
+    expect_equal(sigma(a), sigma(m), tolerance = 1e-10, info = info)
+    expect_equal(se(a), se(m), tolerance = 1e-9, info = info)
+    fe_sql <- grep("xtx_fe_", sql, value = TRUE)
+    expect_true(length(fe_sql) > 0L, info = info)
+    expect_false(any(grepl("* CAST('0' AS DOUBLE)", fe_sql, fixed = TRUE)), info = info)
+    sets <- grep("GROUPING SETS", fe_sql, value = TRUE)
+    nother <- length(a$fe_sizes) - 1L
+    expect_identical(length(sets) > 0L, nother > 0L, info = info)
+    expect_false(any(grepl("GROUPING SETS ((),", sets, fixed = TRUE)), info = info)
+    if (nother > 0L)
+        expect_true(all(lengths(regmatches(sets, gregexpr("\\(i[0-9]+\\)", sub(".*GROUPING SETS", "", sets)))) == nother), info = info)
+}
+
 ## GLMs: the values of the FE stay in the database during the iterations;
 ## the fit, the rows dropped as perfectly fit and the methods are those in
 ## memory, whether the values are read at the end or not

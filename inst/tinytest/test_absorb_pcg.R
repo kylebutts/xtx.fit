@@ -86,17 +86,20 @@ for (path in c("matfree", "formed")) {
     expect_equal(as.matrix(pw$Rf %*% s$x), pcg_B[[2L]], tolerance = 1e-8, info = path)
 }
 
-# ---- columns in blocks (option xtx.fe_pcg_block_bytes): each column has its
-# own recursion, so blocks of one or two columns give the solution of all
-# columns together, bit for bit on one thread, with and without a warm start
+# ---- columns in blocks (option xtx.fe_pcg_block): each column has its own
+# recursion, so blocks of one, two or four columns (the default) give the
+# solution of all columns together, bit for bit on one thread, with and
+# without a warm start
 B5 <- pcg_B[[3]]
 for (path in c("matfree", "formed")) {
     R <- if (path == "matfree") pw$op else pw$Rf
     pc <- if (path == "matfree") "jacobi" else "ichol"
+    old <- options(xtx.fe_pcg_block = ncol(B5))
     all_cols <- pcg_run(R, B5, pc, 1L)
     warm_all <- pcg_run(R, B5, pc, 1L, Z0 = all_cols$x + 1e-3 * B5)
-    for (nb in c(1L, 2L)) {
-        old <- options(xtx.fe_pcg_block_bytes = nb * 8 * (pw$mk + 1))
+    options(old)
+    for (nb in c(1L, 2L, 4L)) {
+        old <- options(xtx.fe_pcg_block = nb)
         blk <- pcg_run(R, B5, pc, 1L)
         warm_blk <- pcg_run(R, B5, pc, 1L, Z0 = all_cols$x + 1e-3 * B5)
         options(old)
@@ -105,6 +108,22 @@ for (path in c("matfree", "formed")) {
         expect_identical(blk$resid, all_cols$resid, info = paste(path, nb))
         expect_identical(warm_blk$x, warm_all$x, info = paste(path, nb, "warm"))
         expect_true(blk$converged)
+    }
+}
+
+# (on several threads too: the threads are chosen for all the columns, the
+# operator built once for all the blocks)
+for (path in c("matfree", "formed")) for (th in 2:3) {
+    R <- if (path == "matfree") pw$op else pw$Rf
+    pc <- if (path == "matfree") "jacobi" else "ichol"
+    old <- options(xtx.fe_pcg_block = ncol(B5))
+    all_cols <- pcg_run(R, B5, pc, -th)
+    options(old)
+    for (nb in c(1L, 2L, 4L)) {
+        old <- options(xtx.fe_pcg_block = nb)
+        blk <- pcg_run(R, B5, pc, -th)
+        options(old)
+        expect_identical(blk[c("x", "iter", "resid")], all_cols[c("x", "iter", "resid")], info = paste(path, th, nb))
     }
 }
 

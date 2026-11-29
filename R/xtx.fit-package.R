@@ -20,9 +20,9 @@
 "_PACKAGE"
 
 #' @importFrom xtx col_compute col_const col_ifelse col_math col_pmax
-#'   col_pmin col_sums design_center design_column design_group_sums
-#'   design_groups design_key design_matrix design_moments design_output
-#'   design_patterns design_resolve design_subset design_threads
+#'   col_pmin col_sums design_center design_column design_columns
+#'   design_group_sums design_groups design_key design_matrix design_moments
+#'   design_output design_patterns design_resolve design_subset design_threads
 #'   group_crosstab group_lookup group_nested group_sums key_codes
 #'   pivoted_chol quadratic_diagonal
 #' @importMethodsFrom xtx rowSums

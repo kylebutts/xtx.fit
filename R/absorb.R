@@ -214,36 +214,33 @@ xf_fe_pcg <- function(R, B, tol, maxit, block, precond = "jacobi", cache = new.e
         storage.mode(Z0) <- "double"
         if (!identical(dim(Z0), dim(B))) Z0 <- NULL
     }
-    run <- function(j) {
-        .Call(C_xf_fe_pcg, A@p, A@i, A@x, if (!is.null(N)) N@p, if (!is.null(N)) N@i,
-              if (!is.null(N)) N@x, cache$map, cache$d, L$p, L$i, L$x, B[, j, drop = FALSE],
-              if (!is.null(Z0)) Z0[, j, drop = FALSE],
-              as.double(bmin), as.double(tol), as.integer(maxit), as.integer(nthreads))
-    }
-    ## The columns of B advance together, interleaved (n x ncol(B) doubles
-    ## per vector, gathered and scattered at random by each product). Once
-    ## that exceeds the cache, every access misses: at 217,000 levels and 11
-    ## columns (19 MB), each product cost three times as much per entry as at
-    ## 43,000. So the columns go in blocks of about pcg_block_bytes per
-    ## vector; each column has its own recursion, so the results are the same.
-    nb <- max(1L, floor(xf_pcg_block_bytes() / (8 * (nrow(B) + 1))))
-    blocks <- split(seq_len(ncol(B)), ceiling(seq_len(ncol(B)) / nb))
-    rs <- lapply(blocks, run)
-    x <- if (length(rs) == 1L) rs[[1L]][[1L]] else do.call(cbind, lapply(rs, `[[`, 1L))
-    iter <- max(vapply(rs, `[[`, 0L, 2L))
-    resid <- max(vapply(rs, `[[`, 0, 3L))
+    ## The columns of B advance together, interleaved, in blocks of four:
+    ## the products gather and scatter the rows of the vectors at random,
+    ## the kernels have the columns of a block as a constant up to four (the
+    ## sums of a product stay in registers), and a row of x and y of four
+    ## columns is one cache line (fe_op() in src/fe_solver.c). Each column
+    ## has its own recursion, so the results are those of all the columns
+    ## together. Blocks of four were the fastest at every size, with 11
+    ## columns on one thread. Applied without being formed (random
+    ## matching): 0.11 s against 0.14 s for all the columns together at
+    ## 4,000 levels, 1.25 against 1.5 s at 43,000, 8.9 against 10.4 s at
+    ## 217,000, where the vectors of 11 columns no longer fit the cache;
+    ## blocks of two took 0.16, 1.9 and 14.7 s (twice the passes over N).
+    ## Formed (low mobility): 0.23 against 0.28 s at 43,000 levels, 21
+    ## against 18 ms at 4,000. On 8 threads, not formed, at 43,000 levels:
+    ## 0.34 against 0.56 s.
+    rs <- .Call(C_xf_fe_pcg, A@p, A@i, A@x, if (!is.null(N)) N@p, if (!is.null(N)) N@i,
+                if (!is.null(N)) N@x, cache$map, cache$d, L$p, L$i, L$x, B, Z0,
+                as.double(bmin), as.double(tol), as.integer(maxit), as.integer(nthreads), xf_pcg_block())
+    resid <- rs[[3L]]
     ## (nullv: on a breakdown, a direction close to a null vector of R)
-    nullv <- Find(Negate(is.null), lapply(rs, `[[`, 4L))
-    list(x = x, iter = iter, resid = resid, converged = resid <= tol,
-         nullv = nullv, precond = cache$precond)
+    list(x = rs[[1L]], iter = rs[[2L]], resid = resid, converged = resid <= tol,
+         nullv = rs[[4L]], precond = cache$precond)
 }
 
-## Bytes per vector of a block of columns in xf_fe_pcg(): a few MB, within
-## the L2 and L3 caches. Blocks of 2 and 4 columns at 217,000 levels took
-## 19.5 and 20.5 s against 33.5 s for 11 together, and one column at a time
-## 34 s (each block is a pass over N per product). Option
-## xtx.fe_pcg_block_bytes (internal: for the tests).
-xf_pcg_block_bytes <- function() getOption("xtx.fe_pcg_block_bytes", 4 * 2^20)
+## Columns per block in xf_fe_pcg(). Option xtx.fe_pcg_block (internal: for
+## the tests).
+xf_pcg_block <- function() max(1L, as.integer(getOption("xtx.fe_pcg_block", 4L)))
 
 ## The lower triangle of a symmetric sparse matrix, as a dgCMatrix.
 xf_fe_lower <- function(R) {
@@ -348,7 +345,8 @@ xf_fe_pairs <- function(G) {
 }
 
 ## The FE system K = F'WF, reduced by eliminating the largest FE.
-## G: levels per FE; nk: weighted counts per level; crosstab(a, b): t(N_ab).
+## G: levels per FE; nk: weighted counts per level; crosstab(a, b): t(N_ab)
+## (called once per pair of xf_fe_pairs()).
 ##
 ## R = A - N_1' D_1^-1 N_1 with A = blockdiag(n_k) + offdiag(N_kl) is formed
 ## (xf_fe_schur(), lower triangle) unless forming it would cost more than
@@ -377,24 +375,30 @@ xf_fe_system <- function(G, nk, crosstab, opts) {
         ref <- c(ref, off[r] + which(!duplicated(comp)))
     }
     sys$Ntr <- if (length(Nt) == 1L) Nt[[1L]] else do.call(rbind, Nt)
+    ## (stacked: the crosstabs themselves are not kept)
+    Nt <- NULL
     keep <- setdiff(seq_len(m), ref)
     mk <- length(keep)
-    ## A = blockdiag(n_k) + offdiag(N_kl), lower triangle, on the levels kept
+    map <- rep(-1L, m)
+    map[keep] <- seq_len(mk) - 1L
+    ## A = blockdiag(n_k) + offdiag(N_kl), lower triangle, on the levels kept:
+    ## its entries (each cell once: the diagonal, and the crosstabs of the
+    ## pairs of FE, G_s x G_r below the diagonal), sorted into columns
     ii <- jj <- seq_len(m)
     xx <- unlist(nk[rest], use.names = FALSE)
     if (length(rest) > 1L) {
         for (r in seq_along(rest)[-length(rest)]) for (s in (r + 1L):length(rest)) {
-            Ts <- Matrix::summary(crosstab(rest[r], rest[s])) # G_s x G_r
-            ii <- c(ii, Ts$i + off[s])
-            jj <- c(jj, Ts$j + off[r])
-            xx <- c(xx, Ts$x)
+            Ts <- xf_csc_of(crosstab(rest[r], rest[s])) # G_s x G_r
+            ii <- c(ii, Ts@i + 1L + off[s])
+            jj <- c(jj, rep.int(seq_len(ncol(Ts)), diff(Ts@p)) + off[r])
+            xx <- c(xx, Ts@x)
         }
     }
-    A <- Matrix::sparseMatrix(i = ii, j = jj, x = xx, dims = c(m, m), repr = "C")[keep, keep, drop = FALSE]
+    kept <- which(map[ii] >= 0L & map[jj] >= 0L)
+    kept <- kept[order(jj[kept], ii[kept])]
+    A <- xf_csc(c(0L, cumsum(tabulate(map[jj[kept]] + 1L, mk))), map[ii[kept]], as.double(xx[kept]), c(mk, mk))
     ## N_1' (rows: the levels of the other FE), its rows mapped to those of R
-    N <- methods::as(methods::as(sys$Ntr, "generalMatrix"), "CsparseMatrix")
-    map <- rep(-1L, m)
-    map[keep] <- seq_len(mk) - 1L
+    N <- xf_csc_of(sys$Ntr)
     sys$R <- xf_fe_reduced(A, N, map, 1 / sys$D1, mk, opts)
     sys$keep <- keep
     sys$cache <- new.env(parent = emptyenv()) # the preconditioner, built once
@@ -419,7 +423,35 @@ xf_fe_reduced <- function(A, N, map, d, mk, opts) {
     S <- .Call(C_xf_fe_schur, A@p, A@i, A@x, N@p, N@i, N@x, map, d,
                as.double(if (is.finite(fm)) min(fm, 1) * nnzN else Inf), as.double(fm * nnzN))
     if (is.null(S)) return(structure(list(A = A, N = N, map = map, d = d, m = mk), class = "xtx_fe_op"))
-    methods::new("dsCMatrix", Dim = c(mk, mk), uplo = "L", p = S[[1L]], i = S[[2L]], x = S[[3L]])
+    xf_csc(S[[1L]], S[[2L]], S[[3L]], c(mk, mk), "dsCMatrix")
+}
+
+## A sparse matrix of Matrix from its compressed columns (p, i, x: rows in
+## order within columns, no duplicates), a dgCMatrix or the lower triangle
+## of a dsCMatrix. The slots of an empty matrix are set, without the
+## initialize and validity methods that new() runs with slots: the callers
+## build valid columns, and new() took 0.18 ms per matrix, a tenth of a fit
+## on 1,000 rows for the matrices of its reduced system.
+xf_csc <- function(p, i, x, dim, class = "dgCMatrix") {
+    M <- xf_csc_empty[[class]]
+    if (is.null(M)) {
+        M <- if (class == "dsCMatrix") methods::new(class, uplo = "L") else methods::new(class)
+        xf_csc_empty[[class]] <- M
+    }
+    M@p <- p
+    M@i <- i
+    M@x <- x
+    M@Dim <- as.integer(dim)
+    M
+}
+xf_csc_empty <- new.env(parent = emptyenv())
+
+## A sparse matrix as a dgCMatrix (the crosstabs of 'xtx' are).
+xf_csc_of <- function(M) {
+    if (inherits(M, "dgCMatrix")) return(M)
+    M <- methods::as(methods::as(M, "generalMatrix"), "CsparseMatrix")
+    if (!inherits(M, "dgCMatrix")) M <- methods::as(M, "dMatrix")
+    M
 }
 
 ## A = K^- B (split by FE) and Q = B' K^- B, for B a list of G_k x q
@@ -437,6 +469,8 @@ xf_fe_apply <- function(sys, B, Z0 = NULL) {
     }
     rest <- sys$rest
     Brr <- do.call(rbind, B[rest]) - as.matrix(sys$Ntr %*% A1p)
+    ## (G_1 x q: not held during the solve)
+    A1p <- NULL
     sol <- xf_fe_solve(sys$R, Brr[sys$keep, , drop = FALSE], sys$opts, sys$block, sys$cache, Z0 = Z0)
     Z <- matrix(0, sys$m, ncol(Brr))
     Z[sys$keep, ] <- sol$z
@@ -530,10 +564,21 @@ xf_absorb <- function(x, z, w, codes, opts, xcols = xf_xcols(x)) {
     if (any(vapply(nk, function(v) any(!(v > 0)), NA)))
         stop("internal error: a fixed-effect level without weight", call. = FALSE)
     B <- lapply(fs$gs, function(g) cbind(g$S[, xcols, drop = FALSE], g$extra[, 1L]))
-    ## t(N_ab), G_b x G_a
+    ## t(N_ab), G_b x G_a. The sums of the pass are released once B has
+    ## them, and each crosstab is handed over once: the system then holds
+    ## the only copy of those it keeps (a crosstab of the largest FE has an
+    ## entry per level of that FE and level of the other it meets: 600 MB
+    ## at 5e7 rows).
     pkey <- vapply(pairs, paste, "", collapse = ",")
-    sys <- xf_fe_system(G, nk, function(a, b) fs$ct[[match(paste(a, b, sep = ","), pkey)]], opts)
+    ct <- fs$ct
     fs <- NULL
+    crosstab <- function(a, b) {
+        q <- match(paste(a, b, sep = ","), pkey)
+        N <- ct[[q]]
+        ct[q] <<- list(NULL)
+        N
+    }
+    sys <- xf_fe_system(G, nk, crosstab, opts)
     Gam <- NULL
     solve <- function(B, warm = NULL) xf_fe_apply(sys, B, Z0 = warm)
     project <- function(M, warm = NULL) {

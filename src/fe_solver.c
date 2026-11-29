@@ -87,7 +87,8 @@ SEXP xf_fe_components(SEXP i_, SEXP j_, SEXP Ga_, SEXP Gb_)
    formed (xf_fe_pcg() with N).
 
    xf_fe_pcg(): conjugate gradients for R X = B, one recursion per column
-   of B (all columns advance together and share each product with R), R
+   of B (the columns advance in blocks of `block` columns, which share
+   each product with R: the results do not depend on the blocks), R
    symmetric positive (semi)definite: R = A (lower triangle in compressed
    columns) or, when N is given, R = A - N diag(d) N' applied without
    forming it (two passes over N per product; map: the 0-based index in R
@@ -188,6 +189,68 @@ SEXP xf_fe_schur(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEX
     const double *ax = REAL(ax_), *nx = REAL(nx_), *d = REAL(d_);
     double cap_nnz = asReal(cap_nnz_), cap_work = asReal(cap_work_);
     int nnzN = np[G];
+    int *mark = (int *) R_alloc((size_t) m + 1, sizeof(int));
+    int *list = (int *) R_alloc((size_t) m + 1, sizeof(int));
+    double *acc = (double *) R_alloc((size_t) m + 1, sizeof(double));
+    for (int k = 0; k < m; k++) mark[k] = -1;
+    double work = 0.0;
+    int ok = 1;
+    /* a probe first: the counts of 64 evenly spaced columns estimate the
+       nonzeros and the work; give up at once when either is four times
+       its cap (the exact checks below stay).  The probe reads the entries
+       of N in its 64 rows only (for each, its column and its position in
+       N), found in two passes over N: nothing of the size of N is
+       allocated for a system that is not formed (the entries of every
+       row, below, are 8 bytes per entry of N). */
+    int ns = m < 64 ? m : 64;
+    if (R_FINITE(cap_work) || R_FINITE(cap_nnz)) {
+	/* samp[k]: 1 + the index of row k among the rows probed, or 0 */
+	int *samp = (int *) R_alloc((size_t) m + 1, sizeof(int));
+	int *sp = (int *) R_alloc((size_t) ns + 2, sizeof(int));
+	int *sfill = (int *) R_alloc((size_t) ns + 2, sizeof(int));
+	for (int k = 0; k < m; k++) samp[k] = 0;
+	for (int t = 0; t < ns; t++) samp[(int) (((double) t + 0.5) * m / ns)] = t + 1;
+	for (int t = 0; t <= ns; t++) sp[t] = 0;
+	for (int q = 0; q < nnzN; q++) {
+	    int k = map[ni[q]];
+	    if (k >= 0 && samp[k]) sp[samp[k]]++;
+	}
+	for (int t = 0; t < ns; t++) sp[t + 1] += sp[t];
+	memcpy(sfill, sp, sizeof(int) * (size_t) ns);
+	int *sj = (int *) malloc(((size_t) sp[ns] + 1) * sizeof(int));
+	int *sq = (int *) malloc(((size_t) sp[ns] + 1) * sizeof(int));
+	if (!sj || !sq) { free(sj); free(sq); error("cannot allocate the reduced system"); }
+	for (int j = 0; j < G; j++)
+	    for (int q = np[j]; q < np[j + 1]; q++) {
+		int k = map[ni[q]];
+		if (k < 0 || !samp[k]) continue;
+		int e = sfill[samp[k] - 1]++;
+		sj[e] = j;
+		sq[e] = q;
+	    }
+	double ew = 0.0, en = 0.0;
+	for (int t = 0; t < ns; t++) {
+	    int i = (int) (((double) t + 0.5) * m / ns), tag = -2 - t, cnt = 0;
+	    for (int q = ap[i]; q < ap[i + 1]; q++)
+		if (mark[ai[q]] != tag) { mark[ai[q]] = tag; cnt++; }
+	    if (mark[i] != tag) { mark[i] = tag; cnt++; }
+	    for (int e = sp[t]; e < sp[t + 1]; e++) {
+		int j = sj[e];
+		for (int q = sq[e]; q < np[j + 1]; q++) {
+		    int k = map[ni[q]];
+		    if (k >= 0 && mark[k] != tag) { mark[k] = tag; cnt++; }
+		}
+	    }
+	    ew += (double) cnt * cnt;
+	    en += cnt;
+	}
+	free(sj);
+	free(sq);
+	ew *= (double) m / ns;
+	en *= (double) m / ns;
+	if (ew > 4.0 * cap_work || en > 4.0 * cap_nnz) return R_NilValue;
+	for (int k = 0; k < m; k++) mark[k] = -1;
+    }
     /* the rows of N kept: for each entry, its column and its position in N
        (malloc: no pressure on R's garbage collector) */
     int *rp = (int *) R_alloc((size_t) m + 1, sizeof(int));
@@ -207,42 +270,10 @@ SEXP xf_fe_schur(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEX
 	    rj[t] = j;
 	    rq[t] = q;
 	}
-    int *mark = (int *) R_alloc((size_t) m + 1, sizeof(int));
-    int *list = (int *) R_alloc((size_t) m + 1, sizeof(int));
-    double *acc = (double *) R_alloc((size_t) m + 1, sizeof(double));
-    for (int k = 0; k < m; k++) mark[k] = -1;
-    double work = 0.0;
-    int ok = 1;
-    /* a probe first: the counts of 64 evenly spaced columns estimate the
-       nonzeros and the work; give up at once when either is four times
-       its cap (the exact checks below stay) */
-    int ns = m < 64 ? m : 64;
-    if (R_FINITE(cap_work) || R_FINITE(cap_nnz)) {
-	double ew = 0.0, en = 0.0;
-	for (int t = 0; t < ns; t++) {
-	    int i = (int) (((double) t + 0.5) * m / ns), tag = -2 - t, cnt = 0;
-	    for (int q = ap[i]; q < ap[i + 1]; q++)
-		if (mark[ai[q]] != tag) { mark[ai[q]] = tag; cnt++; }
-	    if (mark[i] != tag) { mark[i] = tag; cnt++; }
-	    for (int e = rp[i]; e < rp[i + 1]; e++) {
-		int j = rj[e];
-		for (int q = rq[e]; q < np[j + 1]; q++) {
-		    int k = map[ni[q]];
-		    if (k >= 0 && mark[k] != tag) { mark[k] = tag; cnt++; }
-		}
-	    }
-	    ew += (double) cnt * cnt;
-	    en += cnt;
-	}
-	ew *= (double) m / ns;
-	en *= (double) m / ns;
-	if (ew > 4.0 * cap_work || en > 4.0 * cap_nnz) ok = 0;
-	for (int k = 0; k < m; k++) mark[k] = -1;
-    }
     size_t cap = (size_t) ap[m] + (size_t) m + 16, nnz = 0;
-    int *oi = ok ? (int *) malloc(cap * sizeof(int)) : NULL;
-    double *ox = ok ? (double *) malloc(cap * sizeof(double)) : NULL;
-    if (ok && (!oi || !ox)) {
+    int *oi = (int *) malloc(cap * sizeof(int));
+    double *ox = (double *) malloc(cap * sizeof(double));
+    if (!oi || !ox) {
 	free(oi); free(ox); free(rj); free(rq);
 	error("cannot allocate the reduced system");
     }
@@ -315,12 +346,36 @@ SEXP xf_fe_schur(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEX
     return out;
 }
 
-/* y = R x for nc interleaved columns: R = A (lower triangle) - N diag(d) N',
-   the rows of N mapped by mp to 0..n-1, or to n (a row dropped: x has a
-   zero row n, and row n of y is ignored).
+/* Prefetch for a write, where the compiler has it (a hint: no effect on
+   the results). */
+#if defined(__GNUC__) || defined(__clang__)
+#define XF_PREFETCH(p) __builtin_prefetch((p), 1, 3)
+#else
+#define XF_PREFETCH(p) ((void) 0)
+#endif
+
+/* The product with N works on rows that hold x and y of a level side by
+   side (w: [x (nc), y (nc)] at y's offset FE_STRIDE / 2), aligned to cache
+   lines: the gather of x and the scatter into y of an entry of N then
+   touch the same line, one line for up to four columns (64 bytes: two
+   vectors of four doubles), instead of one line of x and one of y, far
+   apart.  With x and y apart the product missed the cache twice per entry
+   once the vectors exceeded it.  Doubles per row: 2, 4, 8 and 8 for one
+   to four columns (rows never straddle a line), a multiple of 8 beyond. */
+#define FE_STRIDE(NC) ((NC) == 1 ? 2 : (NC) == 2 ? 4 : (NC) <= 4 ? 8 : 8 * ((2 * (NC) + 7) / 8))
+
+/* The rows of the entries FE_AHEAD ahead in N are prefetched: the rows an
+   entry reads are at random, so that without it the product waits for
+   each in turn.  The distance covers a miss to memory at the pace of the
+   loop (a few ns per entry); the time was flat from 16 to 128 entries
+   (random matching, 2e7 and 1e8 entries of N, 4e4 and 2e5 levels). */
+#define FE_AHEAD 32
+
+/* y = A x for nc interleaved columns, A symmetric given by its lower
+   triangle.
    (Instances for one to four columns, where nc is a constant the compiler
-   unrolls, and a generic one.) */
-#define FE_OP_BODY(NC)							\
+   unrolls, and a generic one; as for the product with N, below.) */
+#define FE_A_BODY(NC)							\
     memset(y, 0, sizeof(double) * ((size_t) n + 1) * (NC));		\
     for (int j = 0; j < n; j++) {					\
 	const double *xj = x + (size_t) j * (NC);			\
@@ -335,63 +390,127 @@ SEXP xf_fe_schur(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEX
 		for (int c = 0; c < (NC); c++) yj[c] += a * xk[c];	\
 	    }								\
 	}								\
-    }									\
-    if (np == NULL) return;						\
-    for (int j = 0; j < G; j++) {					\
+    }
+
+#define FE_A_ARGS int n, const int *restrict ap, const int *restrict ai, \
+	const double *restrict ax, const double *restrict x, double *restrict y
+static void fe_a1(FE_A_ARGS) { FE_A_BODY(1) }
+static void fe_a2(FE_A_ARGS) { FE_A_BODY(2) }
+static void fe_a3(FE_A_ARGS) { FE_A_BODY(3) }
+static void fe_a4(FE_A_ARGS) { FE_A_BODY(4) }
+static void fe_an(int nc, FE_A_ARGS) { FE_A_BODY(nc) }
+
+/* The columns j0..j1-1 of N applied to the rows w ([x, y] of each level,
+   n + 1 rows of FE_STRIDE doubles aligned to 64 bytes): y -= N_j d_j N_j'x
+   for each column j in turn, the rows of N mapped by mp to 0..n-1, or to n
+   (a row dropped: x has a zero row n, and row n of y is ignored).  The
+   sums are those of the plain loops over x and y, in their order: the
+   layout and the prefetch change no result. */
+#define FE_N_BODY(NC)							\
+    const size_t st = FE_STRIDE(NC), half = st / 2;			\
+    const int nnz = np[G];						\
+    for (int j = j0; j < j1; j++) {					\
 	double sj[4];							\
 	double *sv = (NC) <= 4 ? sj : s;				\
 	for (int c = 0; c < (NC); c++) sv[c] = 0.0;			\
 	int q1 = np[j + 1];						\
 	for (int q = np[j]; q < q1; q++) {				\
-	    const double *xk = x + (size_t) mp[ni[q]] * (NC);		\
+	    if (q + FE_AHEAD < nnz) {					\
+		const char *pf = (const char *) (w + (size_t) mp[ni[q + FE_AHEAD]] * st); \
+		for (size_t l = 0; l < st * sizeof(double); l += 64) XF_PREFETCH(pf + l); \
+	    }								\
+	    const double *xk = w + (size_t) mp[ni[q]] * st;		\
 	    double v = nx[q];						\
 	    for (int c = 0; c < (NC); c++) sv[c] += v * xk[c];		\
 	}								\
 	for (int c = 0; c < (NC); c++) sv[c] *= d[j];			\
 	for (int q = np[j]; q < q1; q++) {				\
-	    double *yk = y + (size_t) mp[ni[q]] * (NC);			\
+	    double *yk = w + (size_t) mp[ni[q]] * st + half;		\
 	    double v = nx[q];						\
 	    for (int c = 0; c < (NC); c++) yk[c] -= v * sv[c];		\
 	}								\
     }
 
-#define FE_OP_ARGS int n, const int *restrict ap, const int *restrict ai, \
-	const double *restrict ax, int G, const int *restrict np,	\
-	const int *restrict ni, const int *restrict mp,			\
-	const double *restrict nx,						\
-	const double *restrict d, const double *restrict x,		\
-	double *restrict y, double *restrict s
-static void fe_op1(FE_OP_ARGS) { FE_OP_BODY(1) }
-static void fe_op2(FE_OP_ARGS) { FE_OP_BODY(2) }
-static void fe_op3(FE_OP_ARGS) { FE_OP_BODY(3) }
-static void fe_op4(FE_OP_ARGS) { FE_OP_BODY(4) }
-static void fe_opn(int nc, FE_OP_ARGS) { FE_OP_BODY(nc) }
+#define FE_N_ARGS int G, const int *restrict np, const int *restrict ni,	\
+	const int *restrict mp, const double *restrict nx,		\
+	const double *restrict d, int j0, int j1, double *restrict w,	\
+	double *restrict s
+static void fe_n1(FE_N_ARGS) { FE_N_BODY(1) }
+static void fe_n2(FE_N_ARGS) { FE_N_BODY(2) }
+static void fe_n3(FE_N_ARGS) { FE_N_BODY(3) }
+static void fe_n4(FE_N_ARGS) { FE_N_BODY(4) }
+static void fe_nn(int nc, FE_N_ARGS) { FE_N_BODY(nc) }
 
-static void fe_op(int n, int nc, const int *ap, const int *ai, const double *ax,
-		  int G, const int *np, const int *ni, const int *mp, const double *nx,
-		  const double *d, const double *x, double *y, double *s)
+static void fe_n(int nc, int G, const int *np, const int *ni, const int *mp, const double *nx,
+		 const double *d, int j0, int j1, double *w, double *s)
 {
     switch (nc) {
-    case 1: fe_op1(n, ap, ai, ax, G, np, ni, mp, nx, d, x, y, s); break;
-    case 2: fe_op2(n, ap, ai, ax, G, np, ni, mp, nx, d, x, y, s); break;
-    case 3: fe_op3(n, ap, ai, ax, G, np, ni, mp, nx, d, x, y, s); break;
-    case 4: fe_op4(n, ap, ai, ax, G, np, ni, mp, nx, d, x, y, s); break;
-    default: fe_opn(nc, n, ap, ai, ax, G, np, ni, mp, nx, d, x, y, s);
+    case 1: fe_n1(G, np, ni, mp, nx, d, j0, j1, w, s); break;
+    case 2: fe_n2(G, np, ni, mp, nx, d, j0, j1, w, s); break;
+    case 3: fe_n3(G, np, ni, mp, nx, d, j0, j1, w, s); break;
+    case 4: fe_n4(G, np, ni, mp, nx, d, j0, j1, w, s); break;
+    default: fe_nn(nc, G, np, ni, mp, nx, d, j0, j1, w, s);
     }
+}
+
+/* The rows w of the product with N from x (n + 1 rows) and y (n rows; NULL:
+   zero), and y back from them. */
+static void fe_rows_in(int nc, int n, const double *restrict x, const double *restrict y,
+		       double *restrict w)
+{
+    const size_t st = FE_STRIDE(nc), half = st / 2;
+    for (int k = 0; k <= n; k++) {
+	double *wk = w + (size_t) k * st;
+	for (int c = 0; c < nc; c++) {
+	    wk[c] = x[(size_t) k * nc + c];
+	    wk[half + c] = y && k < n ? y[(size_t) k * nc + c] : 0.0;
+	}
+    }
+}
+
+static void fe_rows_out(int nc, int n, const double *restrict w, double *restrict y)
+{
+    const size_t st = FE_STRIDE(nc), half = st / 2;
+    for (int k = 0; k < n; k++) {
+	const double *wk = w + (size_t) k * st + half;
+	for (int c = 0; c < nc; c++) y[(size_t) k * nc + c] = wk[c];
+    }
+}
+
+/* y = R x for nc interleaved columns on one thread: R = A (lower triangle)
+   - N diag(d) N' (np NULL: R = A).  w: the rows of the product with N. */
+static void fe_op(int n, int nc, const int *ap, const int *ai, const double *ax,
+		  int G, const int *np, const int *ni, const int *mp, const double *nx,
+		  const double *d, const double *x, double *y, double *s, double *w)
+{
+    switch (nc) {
+    case 1: fe_a1(n, ap, ai, ax, x, y); break;
+    case 2: fe_a2(n, ap, ai, ax, x, y); break;
+    case 3: fe_a3(n, ap, ai, ax, x, y); break;
+    case 4: fe_a4(n, ap, ai, ax, x, y); break;
+    default: fe_an(nc, n, ap, ai, ax, x, y);
+    }
+    if (np == NULL) return;
+    fe_rows_in(nc, n, x, y, w);
+    fe_n(nc, G, np, ni, mp, nx, d, 0, G, w, s);
+    fe_rows_out(nc, n, w, y);
 }
 
 /* ------------------------------------------------------------------------
    xf_fe_pcg() on T > 1 threads.
 
-   Products y = R x: A as its full symmetric pattern in compressed rows
+   Products y = R x.  A as its full symmetric pattern in compressed rows
    (fp, fi, fx: row k lists (j, a) for each entry a at (k, j) or (j, k) of
-   the triangle given), N by the rows of R in compressed rows (tp, tj, tx;
-   the rows dropped left out).  First s = diag(d) N' x by columns of N,
-   then each row of y as the sum over its row of A minus the sum over its
-   row of N times s.  Every entry of s and of y is computed by one thread,
-   in an order of operations fixed by the matrices alone: the products are
-   the same for any T > 1 (the partition into T parts, balanced by
-   nonzeros, decides only which thread computes what).
+   the triangle given): each row of A x is computed by one thread.  N by
+   its columns, as on one thread (fe_n()): the columns are split into T
+   parts balanced by nonzeros, and part t is applied to rows of its own
+   (wt[t]: x, and y from zero), so that no two threads write the same row;
+   then y = A x + y_0 + ... + y_{T-1}, the parts added in order.  The
+   result is the same for a given T (the parts depend on N and T only),
+   and differs by rounding from one T to another, as the sums below.
+   (N by rows of R, each row computed by one thread from s = d N'x, read
+   s at random over the columns of N: on 2 threads the product took longer
+   than on one, and it needed a copy of N by rows, 12 bytes per entry.)
 
    Sums over the n rows (p'Rp, ||r||, ||x||, r'z): the rows split into T
    chunks by xf_chunk_start() (boundaries from n and T only), one partial
@@ -407,11 +526,11 @@ typedef struct {
     int n, nc, G, T;
     const int *fp, *fi;
     const double *fx;
-    const int *tp, *tj;		/* NULL without N */
-    const double *tx;
-    const int *np, *ni, *mp;
+    const int *np, *ni, *mp;	/* np NULL without N */
     const double *nx, *d;
-    double *s;			/* G x nc, interleaved */
+    double **wt;		/* per part: the rows of the product with N */
+    double *s;			/* per part: the sums of a column (nc > 4) */
+    size_t sstride;
     const int *rb, *gb;		/* T + 1 bounds: rows of R, columns of N */
 } pcg_op;
 
@@ -438,6 +557,7 @@ static int *pcg_bounds(int len, int T, const int *cnt1, const int *cnt2)
     return b;
 }
 
+/* (nc: the columns of the largest block, for the work space) */
 static void pcg_op_build(pcg_op *P, int n, int nc, int T, const int *ap, const int *ai,
 			 const double *ax, int G, const int *np, const int *ni, const int *mp,
 			 const double *nx, const double *d)
@@ -479,68 +599,29 @@ static void pcg_op_build(pcg_op *P, int n, int nc, int T, const int *ap, const i
     P->fp = fp;
     P->fi = fi;
     P->fx = fx;
-    /* N by rows of R (the rows mapped to n, dropped, left out) */
-    int *tp = NULL;
-    P->tp = NULL;
-    P->tj = NULL;
-    P->tx = NULL;
+    P->rb = pcg_bounds(n, T, fp, NULL);
+    /* N by columns: the parts, and their rows (aligned to cache lines) */
+    P->wt = NULL;
     P->s = NULL;
     P->gb = NULL;
+    P->sstride = 0;
     if (P->G > 0) {
-	tp = (int *) R_alloc((size_t) n + 1, sizeof(int));
-	for (int k = 0; k <= n; k++) tp[k] = 0;
-	int nnzN = np[G];
-	for (int q = 0; q < nnzN; q++) {
-	    int k = mp[ni[q]];
-	    if (k < n) tp[k + 1]++;
-	}
-	for (int k = 0; k < n; k++) tp[k + 1] += tp[k];
-	int *tj = (int *) R_alloc((size_t) tp[n] + 1, sizeof(int));
-	double *tx = (double *) R_alloc((size_t) tp[n] + 1, sizeof(double));
-	memcpy(fill, tp, sizeof(int) * (size_t) n);
-	for (int j = 0; j < G; j++)
-	    for (int q = np[j]; q < np[j + 1]; q++) {
-		int k = mp[ni[q]];
-		if (k >= n) continue;
-		int t = fill[k]++;
-		tj[t] = j;
-		tx[t] = nx[q];
-	    }
-	P->tp = tp;
-	P->tj = tj;
-	P->tx = tx;
-	P->s = (double *) R_alloc((size_t) G * nc + 1, sizeof(double));
+	size_t wlen = ((size_t) n + 1) * FE_STRIDE(nc);
+	P->wt = (double **) R_alloc((size_t) T, sizeof(double *));
+	for (int t = 0; t < T; t++)
+	    P->wt[t] = (double *) (((uintptr_t) R_alloc(wlen + 8, sizeof(double)) + 63) & ~(uintptr_t) 63);
+	P->sstride = (((size_t) nc + 7) / 8) * 8 + 8;
+	P->s = (double *) R_alloc(P->sstride * T, sizeof(double));
 	P->gb = pcg_bounds(G, T, np, NULL);
     }
-    P->rb = pcg_bounds(n, T, fp, tp);
 }
 
-/* s[j] = d[j] (N' x)[j] for the columns j0..j1-1 of N (the rows mapped to
-   n read the zero row n of x), the order of fe_op() */
-static inline void pcg_gather(const pcg_op *P, int NC, const double *restrict x, int j0, int j1)
-{
-    const int *np = P->np, *ni = P->ni, *mp = P->mp;
-    const double *nx = P->nx, *d = P->d;
-    double *restrict s = P->s;
-    for (int j = j0; j < j1; j++) {
-	double *sj = s + (size_t) j * NC;
-	for (int c = 0; c < NC; c++) sj[c] = 0.0;
-	for (int q = np[j]; q < np[j + 1]; q++) {
-	    const double *xk = x + (size_t) mp[ni[q]] * NC;
-	    double v = nx[q];
-	    for (int c = 0; c < NC; c++) sj[c] += v * xk[c];
-	}
-	for (int c = 0; c < NC; c++) sj[c] *= d[j];
-    }
-}
-
-/* rows k0..k1-1 of y = A x - N s */
+/* rows k0..k1-1 of y = A x */
 static inline void pcg_rows(const pcg_op *P, int NC, const double *restrict x, double *restrict y,
 			    int k0, int k1)
 {
-    const int *fp = P->fp, *fi = P->fi, *tp = P->tp, *tj = P->tj;
-    const double *fx = P->fx, *tx = P->tx;
-    const double *s = P->s;
+    const int *fp = P->fp, *fi = P->fi;
+    const double *fx = P->fx;
     for (int k = k0; k < k1; k++) {
 	double *yk = y + (size_t) k * NC;
 	for (int c = 0; c < NC; c++) yk[c] = 0.0;
@@ -549,27 +630,10 @@ static inline void pcg_rows(const pcg_op *P, int NC, const double *restrict x, d
 	    double a = fx[t];
 	    for (int c = 0; c < NC; c++) yk[c] += a * xj[c];
 	}
-	if (tp)
-	    for (int t = tp[k]; t < tp[k + 1]; t++) {
-		const double *sj = s + (size_t) tj[t] * NC;
-		double v = tx[t];
-		for (int c = 0; c < NC; c++) yk[c] -= v * sj[c];
-	    }
     }
 }
 
 /* (instances where the column count is a constant the compiler unrolls) */
-static void pcg_gather_nc(const pcg_op *P, const double *x, int j0, int j1)
-{
-    switch (P->nc) {
-    case 1: pcg_gather(P, 1, x, j0, j1); break;
-    case 2: pcg_gather(P, 2, x, j0, j1); break;
-    case 3: pcg_gather(P, 3, x, j0, j1); break;
-    case 4: pcg_gather(P, 4, x, j0, j1); break;
-    default: pcg_gather(P, P->nc, x, j0, j1);
-    }
-}
-
 static void pcg_rows_nc(const pcg_op *P, const double *x, double *y, int k0, int k1)
 {
     switch (P->nc) {
@@ -586,24 +650,42 @@ static void pcg_rows_nc(const pcg_op *P, const double *x, double *y, int k0, int
    the same when OpenMP gives fewer threads than T. */
 static void pcg_apply(const pcg_op *P, const double *x, double *y)
 {
-    int T = P->T, hasN = P->G > 0;
+    int T = P->T, hasN = P->G > 0, n = P->n, nc = P->nc;
+    const size_t st = FE_STRIDE(nc), half = st / 2;
 #ifdef _OPENMP
 #pragma omp parallel num_threads(T)
 #endif
     {
-	if (hasN) {
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-	    for (int t = 0; t < T; t++) pcg_gather_nc(P, x, P->gb[t], P->gb[t + 1]);
-	    /* (the implicit barrier: s complete before the rows) */
-	}
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
 	for (int t = 0; t < T; t++) pcg_rows_nc(P, x, y, P->rb[t], P->rb[t + 1]);
+	if (hasN) {
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+	    for (int t = 0; t < T; t++) {
+		fe_rows_in(nc, n, x, NULL, P->wt[t]);
+		fe_n(nc, P->G, P->np, P->ni, P->mp, P->nx, P->d, P->gb[t], P->gb[t + 1], P->wt[t],
+		     P->s + P->sstride * t);
+	    }
+	    /* (the implicit barriers: A x and every part complete before
+	       they are added) */
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+	    for (int t = 0; t < T; t++) {
+		R_xlen_t k0 = xf_chunk_start(n, T, t, 1), k1 = xf_chunk_start(n, T, t + 1, 1);
+		for (R_xlen_t k = k0; k < k1; k++)
+		    for (int c = 0; c < nc; c++) {
+			double v = y[(size_t) k * nc + c];
+			for (int u = 0; u < T; u++) v += P->wt[u][(size_t) k * st + half + c];
+			y[(size_t) k * nc + c] = v;
+		    }
+	    }
+	}
     }
-    for (int c = 0; c < P->nc; c++) y[(size_t) P->n * P->nc + c] = 0.0;
+    for (int c = 0; c < nc; c++) y[(size_t) n * nc + c] = 0.0;
 }
 
 /* out[c] = sum_k a[k, c] b[k, c] (interleaved, n rows) by T chunks, the
@@ -649,65 +731,48 @@ static int pcg_threads(int requested, int n, int nc, double nnzA, double nnzN)
     return T;
 }
 
-SEXP xf_fe_pcg(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEXP map_, SEXP d_,
-	       SEXP lp_, SEXP li_, SEXP lx_, SEXP B_, SEXP X0_, SEXP bmin_, SEXP tol_, SEXP maxit_,
-	       SEXP nthreads_)
+/* What the recursions of the blocks of columns of xf_fe_pcg() share: the
+   system, the preconditioner, the settings, the threaded operator and the
+   work arrays (sized for the largest block). */
+typedef struct {
+    int n, G, use_ic, maxit, T;
+    const int *ap, *ai, *np, *ni, *mp, *lp, *li;
+    const double *ax, *nx, *d, *lx, *dinv;
+    double tol, bmin, dmax;
+    const pcg_op *P;
+    double *x, *r, *z, *pv, *Ap, *w, *s, *bn, *rz, *res, *alpha, *beta, *acc, *pap, *rr, *xx, *rzn;
+    int *done, *its;
+    size_t stride;
+    double *nullv;		/* the direction of the first breakdown, or NULL */
+} pcg_sys;
+
+/* The recursions of one block of nc columns: B, X0 (or NULL) and X are
+   n x nc, by column.  Raises *itmax and *resmax to the block's largest
+   number of iterations and backward error. */
+static void pcg_block(pcg_sys *S, int nc, const double *B, const double *X0, double *X,
+		      int *itmax, double *resmax)
 {
-    int n = nrows(B_), nc = ncols(B_);
-    const int *ap = INTEGER(ap_), *ai = INTEGER(ai_);
-    const double *ax = REAL(ax_);
-    int mf = !isNull(np_);
-    int G = mf ? length(np_) - 1 : 0;
-    const int *np = mf ? INTEGER(np_) : NULL, *ni = mf ? INTEGER(ni_) : NULL;
-    const double *nx = mf ? REAL(nx_) : NULL, *d = mf ? REAL(d_) : NULL;
-    int use_ic = !isNull(lx_);
-    const int *lp = use_ic ? INTEGER(lp_) : NULL, *li = use_ic ? INTEGER(li_) : NULL;
-    const double *lx = use_ic ? REAL(lx_) : NULL;
-    double tol = asReal(tol_), bmin = asReal(bmin_);
-    int maxit = asInteger(maxit_);
-    const double *B = REAL(B_);
-    SEXP X_ = PROTECT(allocMatrix(REALSXP, n, nc)), nullv_ = R_NilValue;
-    int nprot = 1;
-    double *X = REAL(X_);
-    /* the rows of N: their index among the n levels, or n (dropped) */
-    int *mp = NULL;
-    if (mf) {
-	int nr = length(map_);
-	mp = (int *) R_alloc((size_t) nr + 1, sizeof(int));
-	for (int k = 0; k < nr; k++) mp[k] = INTEGER(map_)[k] < 0 ? n : INTEGER(map_)[k];
-    }
+    const int n = S->n, G = S->G, use_ic = S->use_ic, maxit = S->maxit, T = S->T;
+    const int *ap = S->ap, *ai = S->ai, *np = S->np, *ni = S->ni, *mp = S->mp;
+    const int *lp = S->lp, *li = S->li;
+    const double *ax = S->ax, *nx = S->nx, *d = S->d, *lx = S->lx, *dinv = S->dinv;
+    const double tol = S->tol, bmin = S->bmin, dmax = S->dmax;
+    double *x = S->x, *r = S->r, *z = S->z, *pv = S->pv, *Ap = S->Ap, *w = S->w, *s = S->s;
+    double *bn = S->bn, *rz = S->rz, *res = S->res, *alpha = S->alpha, *beta = S->beta;
+    double *acc = S->acc, *pap = S->pap, *rr = S->rr, *xx = S->xx, *rzn = S->rzn;
+    int *done = S->done, *its = S->its;
+    const size_t stride = S->stride;
     /* vectors of n + 1 rows: row n (zero) stands for the rows dropped */
     size_t nn = (size_t) n * nc, len = ((size_t) n + 1) * nc;
-    double *x = (double *) R_alloc(len, sizeof(double));
-    double *r = (double *) R_alloc(len, sizeof(double));
-    double *z = (double *) R_alloc(len, sizeof(double));
-    double *pv = (double *) R_alloc(len, sizeof(double));
-    double *Ap = (double *) R_alloc(len, sizeof(double));
     memset(x, 0, sizeof(double) * len);
     memset(r, 0, sizeof(double) * len);
     memset(z, 0, sizeof(double) * len);
     memset(pv, 0, sizeof(double) * len);
-    double *s = (double *) R_alloc((size_t) nc + 1, sizeof(double));
-    double *bn = (double *) R_alloc((size_t) nc + 1, sizeof(double));
-    double *rz = (double *) R_alloc((size_t) nc + 1, sizeof(double));
-    double *res = (double *) R_alloc((size_t) nc + 1, sizeof(double));
-    double *alpha = (double *) R_alloc((size_t) nc + 1, sizeof(double));
-    double *beta = (double *) R_alloc((size_t) nc + 1, sizeof(double));
-    int *done = (int *) R_alloc((size_t) nc + 1, sizeof(int));
-    int *its = (int *) R_alloc((size_t) nc + 1, sizeof(int));
-    /* the diagonal of R, for the Jacobi preconditioner */
-    double *dinv = (double *) R_alloc((size_t) n + 1, sizeof(double));
-    double dmax = 0.0;
-    for (int j = 0; j < n; j++) {
-	dinv[j] = 0.0;
-	for (int q = ap[j]; q < ap[j + 1]; q++) if (ai[q] == j) dinv[j] += ax[q];
-    }
-    if (mf)
-	for (int j = 0; j < G; j++)
-	    for (int q = np[j]; q < np[j + 1]; q++) dinv[mp[ni[q]]] -= nx[q] * nx[q] * d[j];
-    for (int j = 0; j < n; j++) {
-	if (dinv[j] > dmax) dmax = dinv[j];
-	dinv[j] = dinv[j] > 0.0 ? 1.0 / dinv[j] : 1.0;
+    pcg_op P;
+    memset(&P, 0, sizeof(P));
+    if (T > 1) {
+	P = *S->P;
+	P.nc = nc;
     }
     /* interleaved copies: x[k * nc + c] */
     for (int c = 0; c < nc; c++) {
@@ -716,27 +781,14 @@ SEXP xf_fe_pcg(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEXP 
 	for (int k = 0; k < n; k++) t += b[k] * b[k];
 	bn[c] = sqrt(t);
 	for (int k = 0; k < n; k++) {
-	    x[(size_t) k * nc + c] = isNull(X0_) ? 0.0 : REAL(X0_)[(size_t) n * c + k];
+	    x[(size_t) k * nc + c] = X0 ? X0[(size_t) n * c + k] : 0.0;
 	    r[(size_t) k * nc + c] = b[k];
 	}
 	its[c] = 0;
     }
-    /* T > 1: the products, sums and updates of the recursion on T threads
-       (pcg_op); T = 1: the single-threaded code */
-    int T = pcg_threads(asInteger(nthreads_), n, nc, (double) ap[n], mf ? (double) np[G] : 0.0);
-    pcg_op P;
-    memset(&P, 0, sizeof(P));
-    double *acc = NULL;
-    size_t stride = 0;
-    if (T > 1) {
-	pcg_op_build(&P, n, nc, T, ap, ai, ax, G, np, ni, mp, nx, d);
-	/* per chunk: 3 nc partial sums, padded to 64 bytes (no false sharing) */
-	stride = ((3 * (size_t) nc + 7) / 8) * 8;
-	acc = (double *) R_alloc(stride * T, sizeof(double));
-    }
-    if (!isNull(X0_)) {
+    if (X0) {
 	if (T > 1) pcg_apply(&P, x, Ap);
-	else fe_op(n, nc, ap, ai, ax, G, np, ni, mp, nx, d, x, Ap, s);
+	else fe_op(n, nc, ap, ai, ax, G, np, ni, mp, nx, d, x, Ap, s, w);
 	for (size_t t = 0; t < nn; t++) r[t] -= Ap[t];
 	/* a starting value worse than zero (residual above ||b||) is dropped */
 	for (int c = 0; c < nc; c++) {
@@ -784,10 +836,6 @@ SEXP xf_fe_pcg(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEXP 
     }
     int it = 0;
     if (T > 1) {
-	double *pap = (double *) R_alloc((size_t) nc + 1, sizeof(double));
-	double *rr = (double *) R_alloc((size_t) nc + 1, sizeof(double));
-	double *xx = (double *) R_alloc((size_t) nc + 1, sizeof(double));
-	double *rzn = (double *) R_alloc((size_t) nc + 1, sizeof(double));
 	for (;;) {
 	    int active = 0;
 	    for (int c = 0; c < nc; c++) active += !done[c];
@@ -801,10 +849,9 @@ SEXP xf_fe_pcg(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEXP 
 		if (!(pap[c] > 0.0)) {
 		    /* p'Rp <= 0: as below */
 		    done[c] = 1;
-		    if (isNull(nullv_)) {
-			nullv_ = PROTECT(allocVector(REALSXP, n));
-			nprot++;
-			for (int k = 0; k < n; k++) REAL(nullv_)[k] = pv[(size_t) k * nc + c];
+		    if (!S->nullv) {
+			S->nullv = (double *) R_alloc((size_t) n + 1, sizeof(double));
+			for (int k = 0; k < n; k++) S->nullv[k] = pv[(size_t) k * nc + c];
 		    }
 		    continue;
 		}
@@ -879,7 +926,7 @@ SEXP xf_fe_pcg(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEXP 
 	for (int c = 0; c < nc; c++) active += !done[c];
 	if (!active || it >= maxit) break;
 	it++;
-	fe_op(n, nc, ap, ai, ax, G, np, ni, mp, nx, d, pv, Ap, s);
+	fe_op(n, nc, ap, ai, ax, G, np, ni, mp, nx, d, pv, Ap, s, w);
 	for (int c = 0; c < nc; c++) {
 	    alpha[c] = 0.0;
 	    if (done[c]) continue;
@@ -889,10 +936,9 @@ SEXP xf_fe_pcg(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEXP 
 		/* p'Rp <= 0: R is singular (rounding makes it slightly
 		   indefinite) and p is close to a null vector */
 		done[c] = 1;
-		if (isNull(nullv_)) {
-		    nullv_ = PROTECT(allocVector(REALSXP, n));
-		    nprot++;
-		    for (int k = 0; k < n; k++) REAL(nullv_)[k] = pv[(size_t) k * nc + c];
+		if (!S->nullv) {
+		    S->nullv = (double *) R_alloc((size_t) n + 1, sizeof(double));
+		    for (int k = 0; k < n; k++) S->nullv[k] = pv[(size_t) k * nc + c];
 		}
 		continue;
 	    }
@@ -928,12 +974,127 @@ SEXP xf_fe_pcg(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEXP 
     }
     #undef PRECOND
     #undef BACKERR
-    int itmax = 0;
-    double resmax = 0.0;
     for (int c = 0; c < nc; c++) {
 	for (int k = 0; k < n; k++) X[(size_t) n * c + k] = x[(size_t) k * nc + c];
-	if (its[c] > itmax) itmax = its[c];
-	if (res[c] > resmax) resmax = res[c];
+	if (its[c] > *itmax) *itmax = its[c];
+	if (res[c] > *resmax) *resmax = res[c];
+    }
+}
+
+/* (block: the columns of B advance in blocks of that many columns, each
+   column with its own recursion: the results do not depend on it.) */
+SEXP xf_fe_pcg(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEXP map_, SEXP d_,
+	       SEXP lp_, SEXP li_, SEXP lx_, SEXP B_, SEXP X0_, SEXP bmin_, SEXP tol_, SEXP maxit_,
+	       SEXP nthreads_, SEXP block_)
+{
+    int n = nrows(B_), ncols_B = ncols(B_);
+    int block = asInteger(block_);
+    if (block == NA_INTEGER || block < 1) error("internal error: block must be a positive count");
+    /* the columns of the largest block */
+    int nc = block < ncols_B ? block : ncols_B;
+    if (nc < 1) nc = 1;
+    pcg_sys S;
+    memset(&S, 0, sizeof(S));
+    const int *ap = INTEGER(ap_), *ai = INTEGER(ai_);
+    const double *ax = REAL(ax_);
+    int mf = !isNull(np_);
+    int G = mf ? length(np_) - 1 : 0;
+    const int *np = mf ? INTEGER(np_) : NULL, *ni = mf ? INTEGER(ni_) : NULL;
+    const double *nx = mf ? REAL(nx_) : NULL, *d = mf ? REAL(d_) : NULL;
+    int use_ic = !isNull(lx_);
+    S.n = n;
+    S.G = G;
+    S.use_ic = use_ic;
+    S.ap = ap;
+    S.ai = ai;
+    S.ax = ax;
+    S.np = np;
+    S.ni = ni;
+    S.nx = nx;
+    S.d = d;
+    S.lp = use_ic ? INTEGER(lp_) : NULL;
+    S.li = use_ic ? INTEGER(li_) : NULL;
+    S.lx = use_ic ? REAL(lx_) : NULL;
+    S.tol = asReal(tol_);
+    S.bmin = asReal(bmin_);
+    S.maxit = asInteger(maxit_);
+    SEXP X_ = PROTECT(allocMatrix(REALSXP, n, ncols_B));
+    /* the rows of N: their index among the n levels, or n (dropped) */
+    int *mp = NULL;
+    if (mf) {
+	int nr = length(map_);
+	mp = (int *) R_alloc((size_t) nr + 1, sizeof(int));
+	for (int k = 0; k < nr; k++) mp[k] = INTEGER(map_)[k] < 0 ? n : INTEGER(map_)[k];
+    }
+    S.mp = mp;
+    size_t len = ((size_t) n + 1) * nc;
+    S.x = (double *) R_alloc(len, sizeof(double));
+    S.r = (double *) R_alloc(len, sizeof(double));
+    S.z = (double *) R_alloc(len, sizeof(double));
+    S.pv = (double *) R_alloc(len, sizeof(double));
+    S.Ap = (double *) R_alloc(len, sizeof(double));
+    S.s = (double *) R_alloc((size_t) nc + 1, sizeof(double));
+    S.bn = (double *) R_alloc((size_t) nc + 1, sizeof(double));
+    S.rz = (double *) R_alloc((size_t) nc + 1, sizeof(double));
+    S.res = (double *) R_alloc((size_t) nc + 1, sizeof(double));
+    S.alpha = (double *) R_alloc((size_t) nc + 1, sizeof(double));
+    S.beta = (double *) R_alloc((size_t) nc + 1, sizeof(double));
+    S.done = (int *) R_alloc((size_t) nc + 1, sizeof(int));
+    S.its = (int *) R_alloc((size_t) nc + 1, sizeof(int));
+    /* the diagonal of R, for the Jacobi preconditioner */
+    double *dinv = (double *) R_alloc((size_t) n + 1, sizeof(double));
+    double dmax = 0.0;
+    for (int j = 0; j < n; j++) {
+	dinv[j] = 0.0;
+	for (int q = ap[j]; q < ap[j + 1]; q++) if (ai[q] == j) dinv[j] += ax[q];
+    }
+    if (mf)
+	for (int j = 0; j < G; j++)
+	    for (int q = np[j]; q < np[j + 1]; q++) dinv[mp[ni[q]]] -= nx[q] * nx[q] * d[j];
+    for (int j = 0; j < n; j++) {
+	if (dinv[j] > dmax) dmax = dinv[j];
+	dinv[j] = dinv[j] > 0.0 ? 1.0 / dinv[j] : 1.0;
+    }
+    S.dinv = dinv;
+    S.dmax = dmax;
+    /* T > 1: the products, sums and updates of the recursions on T threads
+       (pcg_op, built once for all the blocks); T = 1: the single-threaded
+       code.  (The threads are chosen for the work of all the columns: the
+       same for any block size, so that the results do not depend on it.) */
+    int T = pcg_threads(asInteger(nthreads_), n, ncols_B, (double) ap[n], mf ? (double) np[G] : 0.0);
+    S.T = T;
+    pcg_op P;
+    memset(&P, 0, sizeof(P));
+    S.P = &P;
+    if (T > 1) {
+	pcg_op_build(&P, n, nc, T, ap, ai, ax, G, np, ni, mp, nx, d);
+	/* per chunk: 3 nc partial sums, padded to 64 bytes (no false sharing) */
+	S.stride = ((3 * (size_t) nc + 7) / 8) * 8;
+	S.acc = (double *) R_alloc(S.stride * T, sizeof(double));
+	S.pap = (double *) R_alloc((size_t) nc + 1, sizeof(double));
+	S.rr = (double *) R_alloc((size_t) nc + 1, sizeof(double));
+	S.xx = (double *) R_alloc((size_t) nc + 1, sizeof(double));
+	S.rzn = (double *) R_alloc((size_t) nc + 1, sizeof(double));
+    }
+    /* the rows of the product with N on one thread (fe_op()), aligned to
+       cache lines */
+    if (mf && T == 1) {
+	size_t wlen = ((size_t) n + 1) * FE_STRIDE(nc);
+	S.w = (double *) (((uintptr_t) R_alloc(wlen + 8, sizeof(double)) + 63) & ~(uintptr_t) 63);
+    }
+    int itmax = 0;
+    double resmax = 0.0;
+    for (int c0 = 0; c0 < ncols_B; c0 += block) {
+	int ncb = ncols_B - c0 < block ? ncols_B - c0 : block;
+	pcg_block(&S, ncb, REAL(B_) + (size_t) n * c0, isNull(X0_) ? NULL : REAL(X0_) + (size_t) n * c0,
+		  REAL(X_) + (size_t) n * c0, &itmax, &resmax);
+    }
+    SEXP nullv_ = R_NilValue;
+    int nprot = 1;
+    if (S.nullv) {
+	nullv_ = PROTECT(allocVector(REALSXP, n));
+	nprot++;
+	memcpy(REAL(nullv_), S.nullv, sizeof(double) * (size_t) n);
     }
     SEXP out = PROTECT(allocVector(VECSXP, 4));
     SET_VECTOR_ELT(out, 0, X_);
@@ -943,4 +1104,3 @@ SEXP xf_fe_pcg(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEXP 
     UNPROTECT(nprot + 1);
     return out;
 }
-
