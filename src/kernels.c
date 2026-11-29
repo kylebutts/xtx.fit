@@ -8,6 +8,7 @@
 #include <float.h>
 #include <math.h>
 #include <string.h>
+#include <limits.h>
 #include <Rmath.h>
 #include "xf.h"
 
@@ -243,7 +244,9 @@ SEXP xf_binomial_ll(SEXP m_, SEXP y_, SEXP w_, SEXP mu_)
     return out;
 }
 
-/* One pass of demean_xtx() (R/demean.R) over the rows of X (n x p), with K
+/* One pass of the demeaning (R/demean.R) over the rows of the inputs X_ (a
+   list of double vectors and matrices, n rows each: their columns, in
+   order, are the p columns demeaned, never bound into one matrix), with K
    groupings (codes 1..G_k), the values fe_k of their levels (G_k x p; NULL
    for zero) and weights w (NULL for 1):
 
@@ -251,9 +254,10 @@ SEXP xf_binomial_ll(SEXP m_, SEXP y_, SEXP w_, SEXP mu_)
 
    and in the same pass the sums of w E within the levels of each grouping
    (Be_k = F_k'WE, G_k x p) and the sums of w E^2 of the columns.  write: 0
-   only the sums (E is not kept), 1 E is a new matrix (with the column
-   names of X), 2 E replaces X (in place: the caller owns X).  list(E or
-   NULL, Be, sums of w E^2, sums of Be^2 over the levels of all groupings).
+   only the sums (E is not kept), 1 E is a new list of the shapes of X_ (a
+   vector for a vector, a matrix with the column names for a matrix), 2 E
+   replaces X_ (in place: the caller owns X_).  list(E or NULL, Be, sums of
+   w E^2, sums of Be^2 over the levels of all groupings).
 
    Column by column (each column has its own sums: the columns run on
    several threads without sharing any, with the results of one thread),
@@ -264,31 +268,52 @@ SEXP xf_binomial_ll(SEXP m_, SEXP y_, SEXP w_, SEXP mu_)
 
 SEXP xf_demean_pass(SEXP X_, SEXP fe_, SEXP w_, SEXP codes_, SEXP G_, SEXP write_, SEXP nthreads_)
 {
-    if (!isReal(X_) || !isMatrix(X_)) error("internal error: X must be a double matrix");
-    R_xlen_t n = nrows(X_);
-    int p = ncols(X_), K = LENGTH(codes_), write = asInteger(write_);
+    if (TYPEOF(X_) != VECSXP || LENGTH(X_) == 0) error("internal error: X must be a list of inputs");
+    int nx = LENGTH(X_), K = LENGTH(codes_), write = asInteger(write_);
+    R_xlen_t n = -1;
+    int p = 0;
+    for (int b = 0; b < nx; b++) {
+	SEXP xb = VECTOR_ELT(X_, b);
+	if (!isReal(xb)) error("internal error: the inputs must be double");
+	R_xlen_t nb = isMatrix(xb) ? nrows(xb) : XLENGTH(xb);
+	if (n < 0) n = nb;
+	if (nb != n) error("internal error: the inputs must have the same rows");
+	p += isMatrix(xb) ? ncols(xb) : 1;
+    }
     if (TYPEOF(G_) != INTSXP || LENGTH(G_) != K) error("internal error: one G per grouping");
     if (!isNull(fe_) && LENGTH(fe_) != K) error("internal error: one matrix of values per grouping");
     if (!isNull(w_) && (!isReal(w_) || XLENGTH(w_) != n)) error("internal error: one weight per row");
     if (isNull(fe_) && write) error("internal error: nothing to subtract");
     const int *G = INTEGER_RO(G_);
     const double *w = isNull(w_) ? NULL : REAL_RO(w_);
-    const double *X = REAL_RO(X_);
     SEXP out = PROTECT(allocVector(VECSXP, 4));
-    double *E = NULL;
-    if (write == 1) {
-	SEXP E_ = SET_VECTOR_ELT(out, 0, allocMatrix(REALSXP, n, p));
-	E = REAL(E_);
-	/* (with the column names of X: set later, they would copy E) */
-	SEXP dn = getAttrib(X_, R_DimNamesSymbol);
-	if (!isNull(dn) && !isNull(VECTOR_ELT(dn, 1))) {
-	    SEXP d2 = PROTECT(allocVector(VECSXP, 2));
-	    SET_VECTOR_ELT(d2, 1, VECTOR_ELT(dn, 1));
-	    setAttrib(E_, R_DimNamesSymbol, d2);
-	    UNPROTECT(1);
+    /* the columns of the inputs and of E */
+    const double **X = (const double **) R_alloc(p > 0 ? p : 1, sizeof(double *));
+    double **E = (double **) R_alloc(p > 0 ? p : 1, sizeof(double *));
+    SEXP E_ = write ? SET_VECTOR_ELT(out, 0, write == 1 ? allocVector(VECSXP, nx) : X_) : R_NilValue;
+    if (write == 1) setAttrib(E_, R_NamesSymbol, getAttrib(X_, R_NamesSymbol));
+    for (int b = 0, j = 0; b < nx; b++) {
+	SEXP xb = VECTOR_ELT(X_, b);
+	int pb = isMatrix(xb) ? ncols(xb) : 1;
+	double *eb = NULL;
+	if (write == 1) {
+	    SEXP e = SET_VECTOR_ELT(E_, b, isMatrix(xb) ? allocMatrix(REALSXP, n, pb) : allocVector(REALSXP, n));
+	    eb = REAL(e);
+	    /* (with the column names of a matrix: set later, they would copy E) */
+	    SEXP dn = getAttrib(xb, R_DimNamesSymbol);
+	    if (isMatrix(xb) && !isNull(dn) && !isNull(VECTOR_ELT(dn, 1))) {
+		SEXP d2 = PROTECT(allocVector(VECSXP, 2));
+		SET_VECTOR_ELT(d2, 1, VECTOR_ELT(dn, 1));
+		setAttrib(e, R_DimNamesSymbol, d2);
+		UNPROTECT(1);
+	    }
+	}
+	if (write == 2) eb = REAL(xb);
+	for (int c = 0; c < pb; c++, j++) {
+	    X[j] = REAL_RO(xb) + (R_xlen_t) c * n;
+	    E[j] = eb ? eb + (R_xlen_t) c * n : NULL;
 	}
     }
-    if (write == 2) E = REAL(SET_VECTOR_ELT(out, 0, X_));
     SEXP Be_ = SET_VECTOR_ELT(out, 1, allocVector(VECSXP, K));
     double *ss = REAL(SET_VECTOR_ELT(out, 2, allocVector(REALSXP, p)));
     double *sb = REAL(SET_VECTOR_ELT(out, 3, allocVector(REALSXP, p)));
@@ -318,8 +343,8 @@ SEXP xf_demean_pass(SEXP X_, SEXP fe_, SEXP w_, SEXP codes_, SEXP G_, SEXP write
 #pragma omp parallel for num_threads(T) schedule(dynamic, 1)
 #endif
     for (int j = 0; j < p; j++) {
-	const double *x = X + (R_xlen_t) j * n;
-	double *e = E ? E + (R_xlen_t) j * n : NULL;
+	const double *x = X[j];
+	double *e = E[j];
 	double buf[XF_DEMEAN_CHUNK], s = 0.0;
 	for (R_xlen_t i0 = 0; i0 < n; i0 += XF_DEMEAN_CHUNK) {
 	    int m = (int) (n - i0 < XF_DEMEAN_CHUNK ? n - i0 : XF_DEMEAN_CHUNK);
@@ -354,6 +379,33 @@ SEXP xf_demean_pass(SEXP X_, SEXP fe_, SEXP w_, SEXP codes_, SEXP G_, SEXP write
 	    for (int g = 0; g < G[k]; g++) t += b[g] * b[g];
 	}
 	sb[j] = t;
+    }
+    UNPROTECT(1);
+    return out;
+}
+
+/* The smallest and largest code of each of a list of integer vectors (NA
+   is the smallest int: a code below 1), in one pass: the check of codes
+   given by a caller (demean_coded()), and their number of levels. */
+SEXP xf_codes_range(SEXP codes_)
+{
+    if (TYPEOF(codes_) != VECSXP) error("internal error: codes must be a list");
+    int K = LENGTH(codes_);
+    SEXP out = PROTECT(allocMatrix(INTSXP, 2, K));
+    int *r = INTEGER(out);
+    for (int k = 0; k < K; k++) {
+	SEXP ck = VECTOR_ELT(codes_, k);
+	if (TYPEOF(ck) != INTSXP) error("internal error: codes must be integer");
+	R_xlen_t n = XLENGTH(ck);
+	const int *c = INTEGER_RO(ck);
+	int lo = INT_MAX, hi = INT_MIN;
+	for (R_xlen_t i = 0; i < n; i++) {
+	    int v = c[i];
+	    lo = v < lo ? v : lo;
+	    hi = v > hi ? v : hi;
+	}
+	r[2 * k] = lo;
+	r[2 * k + 1] = hi;
     }
     UNPROTECT(1);
     return out;

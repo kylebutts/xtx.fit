@@ -1,5 +1,5 @@
-# demean_xtx(): the columns of X less their projection on the dummies of
-# fixed effects (R/demean.R), against the residuals of lm() on the dummies
+# demean_xtx() and demean_coded(): the columns of X less their projection on
+# the dummies of fixed effects (R/demean.R), against the residuals of lm() on the dummies
 # (an exact QR projection) and fixest::demean().
 source("helpers.R")
 library(xtx)
@@ -146,9 +146,9 @@ back <- r1$x + r1$fe[[1]][id, ] + r1$fe[[2]][g, ]
 expect_true(max(abs(back - Xl)) < 1e-8)
 
 # FE assigned round robin: a system singular beyond the references of the
-# pairwise graphs. Sums at their rounding are not solved for (conjugate
-# gradients would break down on them): a tight tol is reached, in at most
-# one correction.
+# pairwise graphs (conjugate gradients deflate the part of the sums outside
+# the range of the system): a tight tol is reached, in at most one
+# correction.
 rr <- list(rep(seq_len(300), each = 10), rep_len(seq_len(40), 3000), rep(seq_len(10), 300))
 Xr <- cbind(rnorm(3000), rnorm(300)[rr[[1]]] + rnorm(40)[rr[[2]]] + rnorm(3000))
 cr <- lapply(rr, function(v) key_codes(data.frame(v = v))$codes)
@@ -171,4 +171,98 @@ if (requireNamespace("fixest", quietly = TRUE)) {
     Fx <- fixest::demean(X, f, weights = w, tol = 1e-13, iter = 10000L, nthreads = 1)
     expect_true(close_to(demean_xtx(X, f, weights = w), unname(Fx), 1e-9))
     expect_identical(dimnames(demean_xtx(X, f)), dimnames(Fx))
+}
+
+# demean_coded(): coded FE, several inputs, a fixed result ----------------------
+ci <- lapply(f, function(v) match(v, sort(unique(v))))
+cnt <- lapply(ci, tabulate)
+y <- X[, 1] * 2 + rnorm(n)
+for (k in 1:3) {
+    r <- demean_coded(list(y = y, X = X), ci[seq_len(k)])
+    R <- exact(cbind(y, X), f[seq_len(k)])
+    expect_true(close_to(cbind(r$x$y, r$x$X), R), info = k)
+    rw <- demean_coded(list(y = y, X = X), ci[seq_len(k)], weights = w)
+    expect_true(close_to(cbind(rw$x$y, rw$x$X), exact(cbind(y, X), f[seq_len(k)], w)), info = k)
+}
+r <- demean_coded(list(y = y, X = X), ci, weights = w)
+expect_identical(names(r), c("x", "passes", "solves", "converged", "error"))
+expect_identical(names(r$x), c("y", "X"))
+expect_true(is.double(r$x$y) && is.null(dim(r$x$y)) && length(r$x$y) == n)
+expect_identical(dimnames(r$x$X), list(NULL, colnames(X)))
+expect_true(is.integer(r$passes) && is.integer(r$solves) && isTRUE(r$converged))
+expect_identical(length(r$error), 1L + ncol(X))
+expect_true(all(r$error <= 1e-10))
+# the same columns as demean_xtx(), and as one matrix (up to rounding: the
+# columns are solved together)
+expect_equal(r$x$X, demean_xtx(X, f, weights = w), tolerance = 1e-12)
+expect_equal(demean_coded(cbind(y, X), ci, weights = w)$x, cbind(y = r$x$y, r$x$X), tolerance = 1e-12)
+# a vector for a vector; one integer vector for one FE; counts given or not
+expect_equal(demean_coded(y, ci, w)$x, r$x$y, tolerance = 1e-12)
+expect_identical(demean_coded(y, ci[[1]])$x, demean_coded(list(y), ci[1])$x[[1]])
+expect_identical(demean_coded(X, ci, counts = cnt), demean_coded(X, ci))
+# integers converted; threads
+expect_identical(demean_coded(Xi, ci)$x, demean_coded(Xi * 1, ci)$x)
+expect_identical(demean_coded(X, ci, nthreads = 1)$x, demean_coded(X, ci)$x)
+# iter = 0: one solve, the error not measured
+r0 <- demean_coded(X, ci, iter = 0L)
+expect_identical(c(r0$passes, r0$solves), c(2L, 1L))
+expect_true(is.na(r0$converged) && all(is.na(r0$error)))
+
+# Rows of zero weight are kept: their values less the FE of the other rows
+w0 <- w
+w0[c(3, 50, 400)] <- 0
+D <- model.matrix(~ ., as.data.frame(lapply(f, factor)))
+b0 <- lm.wfit(D, X, w0)$coefficients
+b0[is.na(b0)] <- 0
+r <- demean_coded(X, ci, weights = w0)
+expect_true(close_to(r$x, unname(X - D %*% b0)))
+
+# Disconnected components, FE assigned round robin, columns far from zero
+c2 <- lapply(f2, function(v) match(v, sort(unique(v))))
+expect_true(close_to(demean_coded(X, c2, w)$x, exact(X, f2, w)))
+crr <- lapply(rr, function(v) match(v, sort(unique(v))))
+for (solver in c("dense", "pcg")) {
+    op <- options(xtx.fe_solver = solver)
+    rs <- demean_coded(Xr, crr, tol = 1e-14)
+    options(op)
+    expect_true(rs$converged, info = solver)
+    expect_true(close_to(rs$x, Rr, 1e-12), info = solver)
+}
+Ebc <- demean_coded(list(Xb[, 1], Xb[, 2]), ci)$x
+expect_true(max(sqrt(colSums((do.call(cbind, Ebc) - Rb)^2) / colSums(Rb^2))) < 1e-12)
+# columns that the FE absorb: measured against the rounding of the column
+ra <- demean_coded(Xa, ci)
+expect_true(ra$converged)
+expect_true(max(abs(ra$x[, 4])) < 1e-7 && max(abs(ra$x[, 5:6])) < 1e-10)
+
+# Validation: cheap checks, clear errors
+expect_error(demean_coded(X, lapply(ci, as.double)), "integer vectors")
+expect_error(demean_coded(X, lapply(ci, `[`, -1L)), "one code per row")
+bad <- ci
+bad[[2]][7] <- 0L
+expect_error(demean_coded(X, bad), "1..G")
+bad[[2]][7] <- NA_integer_
+expect_error(demean_coded(X, bad), "1..G")
+expect_error(demean_coded(X, ci, counts = lapply(cnt, `[`, -1L)), "length of `counts`")
+expect_error(demean_coded(X, ci, counts = lapply(cnt, function(v) v + 1L)), "sum to the number of rows")
+expect_error(demean_coded(X, ci, counts = cnt[1]), "one per fixed effect")
+gap <- ci
+gap[[1]][gap[[1]] == 2L] <- 1L
+expect_error(demean_coded(X, gap), "has no row")
+expect_error(demean_coded(X, ci, weights = ifelse(ci[[1]] == 2L, 0, w)), "zero weight")
+expect_error(demean_coded(X, ci, weights = -w), "non-negative")
+expect_error(demean_coded(X, ci, weights = replace(w, 1, NA)), "non-negative")
+expect_error(demean_coded(X, ci, weights = w[-1]), "non-negative")
+expect_error(demean_coded(Xn, ci), "not finite")
+expect_error(demean_coded(list(y, X[-1, ]), ci), "same number of rows")
+expect_error(demean_coded(as.data.frame(X), ci), "double vector or matrix")
+expect_error(demean_coded(list("a"), ci), "double vector or matrix")
+expect_error(demean_coded(X, ci, tol = -1), "tol")
+expect_error(demean_coded(X, ci, iter = 1.5), "iter")
+
+# fixest::demean() at a tight tolerance, several inputs ---------------------------
+if (requireNamespace("fixest", quietly = TRUE)) {
+    Fy <- fixest::demean(cbind(y, X), f, weights = w, tol = 1e-13, iter = 10000L, nthreads = 1)
+    rc <- demean_coded(list(y, X), ci, weights = w)$x
+    expect_true(close_to(cbind(rc[[1]], rc[[2]]), unname(Fy), 1e-9))
 }

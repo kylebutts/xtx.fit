@@ -532,8 +532,10 @@ xf_csc_of <- function(M) {
 }
 
 ## A = K^- B (split by FE) and Q = B' K^- B, for B a list of G_k x q
-## matrices (grouped sums by FE).
-xf_fe_apply <- function(sys, B) {
+## matrices (grouped sums by FE). bmin: the floor of the stopping rule of
+## conjugate gradients (xf_fe_solve(); by default the largest norm solved
+## before with this system).
+xf_fe_apply <- function(sys, B, bmin = NULL) {
     f1 <- sys$f1
     A1p <- B[[f1]] / sys$D1
     Q <- crossprod(B[[f1]], A1p)
@@ -546,7 +548,8 @@ xf_fe_apply <- function(sys, B) {
     Brr <- do.call(rbind, B[rest]) - as.matrix(sys$Ntr %*% A1p)
     ## (G_1 x q: not held during the solve)
     A1p <- NULL
-    sol <- xf_fe_solve(sys$R, Brr[sys$keep, , drop = FALSE], sys$method, sys$opts, sys$block, sys$cache)
+    sol <- xf_fe_solve(sys$R, Brr[sys$keep, , drop = FALSE], sys$method, sys$opts, sys$block, sys$cache,
+                       bmin = bmin)
     Z <- matrix(0, sys$m, ncol(Brr))
     Z[sys$keep, ] <- sol$z
     sol$z <- NULL

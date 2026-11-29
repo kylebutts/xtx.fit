@@ -51,7 +51,9 @@ with \code{as.matrix = FALSE} a data frame (a list when \code{X} is a plain list
 returns the residuals of the (weighted) least squares projection of each
 column on the dummies of all the fixed effects, as \code{\link[fixest:demean]{fixest::demean()}}
 does, by the direct solver of the fits with fixed effects of this
-package instead of alternating projections.
+package instead of alternating projections. \code{\link[=demean_coded]{demean_coded()}} is the
+same computation on fixed effects already coded as integers, without
+checks of missing values, for other packages.
 }
 \details{
 \strong{Method.} One pass over the rows sums the columns within the levels of
@@ -61,30 +63,34 @@ solved by a Cholesky factorization or by preconditioned conjugate
 gradients, as in \code{\link[=lm_xtx]{lm_xtx()}}); a second pass subtracts the values of the
 fixed effects from the columns and, at the same time, sums the result
 within levels. Those sums would be zero in exact arithmetic. They
-measure the error left by rounding and by the solver, and one more solve
-turns them into its correction, subtracted in a further pass when it is
-needed. The time depends little on how the fixed effects are connected,
-where alternating projections can take hundreds of iterations.
+measure the error left by rounding and by the solver: one more solve,
+with the same factorization or preconditioner, turns them into the
+size of the error and into its correction, subtracted in a further pass
+when the error is above \code{tol} (and then measured again). The time
+depends little on how the fixed effects are connected, where
+alternating projections can take hundreds of iterations.
 
 \strong{Accuracy.} \code{tol} bounds the error of the result, not the size of the
-last step: a column is done when the root mean square of its estimated
+last step: a column is done when the root mean square of its measured
 error is below \code{tol} times the root mean square of the demeaned column,
-or when its sums within levels are zero up to rounding (a column that
-the fixed effects absorb, whose demeaned values are rounding, is left
-as it is). The corrections are subtracted from the
-demeaned values, so the accuracy is relative to the demeaned column
-even when the column is far from zero or its fixed effects are much
-larger than what is left. In \code{fixest::demean()}, \code{tol} bounds the
-change of the fixed-effect coefficients in the last iteration, which
-can be far from the error when convergence is slow.
+or when its sums within levels are zero up to rounding (there is then
+nothing left to measure). A column that the fixed effects absorb (its
+exact demeaned values are zero) is measured against the rounding of its
+values instead. The corrections are subtracted from the demeaned values,
+so the accuracy is relative to the demeaned column even when the column
+is far from zero or its fixed effects are much larger than what is left.
+In \code{fixest::demean()}, \code{tol} bounds the change of the fixed-effect
+coefficients in the last iteration, which can be far from the error
+when convergence is slow.
 
 \strong{Differences with \code{fixest::demean()}.} Varying slopes (\code{slope.vars},
 \code{slope.flag}), a formula or a fitted model as \code{X}, and the settings of
 the iterations (\code{fixef.algo}, \code{fixef.reorder}, \code{im_confident}) are not
 supported. Rows with a zero weight are treated as missing (\code{fixest}
-keeps them). No message reports the rows removed. The number of threads
-is that of 'xtx' (option \code{xtx.threads}). As in \code{fixest}, singletons are
-kept (their demeaned values are zero).
+keeps them; \code{\link[=demean_coded]{demean_coded()}} keeps them too). No message reports the
+rows removed. The number of threads is that of 'xtx' (option
+\code{xtx.threads}). As in \code{fixest}, singletons are kept (their demeaned
+values are zero).
 }
 \examples{
 set.seed(1)
@@ -96,4 +102,7 @@ all.equal(E[, "x"], unname(resid(lm(x ~ factor(firm) + factor(year), d))))
 ## Frisch-Waugh-Lovell: the within estimator
 coef(lm(E[, "y"] ~ 0 + E[, "x"]))
 coef(lm_xtx(y ~ x | firm + year, d))
+}
+\seealso{
+\code{\link[=demean_coded]{demean_coded()}}
 }
