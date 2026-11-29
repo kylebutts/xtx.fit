@@ -27,7 +27,7 @@ but no speedup.
   unformed exactly when it is dense, so low-degree levels are rare.
 
 **Prototype.** Branch `worktree-agent-a40220df6ae417ca7`, commit fda7ab9
-(`src/fe_prune.c`, option `xtx.fe_prune`), not merged.
+(`src/fe_prune.c`, option `xtx.fe_prune`), not merged; local branch only.
 
 **Side finding, not yet tested.** The formed R stores exact zeros (28% of
 entries on the chain process: workers who never move cancel exactly).
