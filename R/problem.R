@@ -53,6 +53,7 @@ xf_problem <- function(call, env, formula, data = NULL, contrasts = NULL, dots =
         xf_problem_design(formula, xf_frame_arg(call, frame, "y"), xf_frame_arg(call, frame, "weights"),
                           xf_frame_arg(call, frame, "offset"), family)
     } else if (xf_is_remote_data(data)) {
+        xf_malloc_tune()
         xf_problem_remote(call, env, formula, data, contrasts, dots, family, fe, cluster)
     } else {
         if (length(dots)) stop("Unknown arguments: ", paste(names(dots), collapse = ", "), call. = FALSE)

@@ -36,13 +36,27 @@
 ##
 ## R memory grows with the coefficients, the levels of the other FE and the
 ## crosstab N1 (one entry per level of the largest FE and level of another
-## it meets, as the fit in memory holds it), from which S is formed or
-## applied by the rule of the fit in memory; not with the rows. The values of the FE are tables (xf_fe_table()): read at
+## it meets, as the fit in memory holds it, less the rows of the FE with few
+## levels, whose part of S is aggregated in the database; read in chunks
+## and held once), from which S is formed or applied by the rule of the fit
+## in memory; not with the rows. At 1e7 rows (ten regressors, individuals,
+## years and groups), the R heap peaked at 0.46 GB against 1.07 GB when N1
+## was read whole, years included, and the whole process (with DuckDB) at
+## 1.9 GB against 2.7 GB, 1.2 GB with xf_malloc_tune() (utils.R).
+## The values of the FE are tables (xf_fe_table()): read at
 ## the end when an FE has at most getOption("xtx.fe_levels_max", 5e6)
 ## levels, else left there, where the methods look them up (xf_fe_lookup()).
 ## A GLM (xf_fe_units_db(), fe_glm.R) keeps them there during its
 ## iterations: the linear predictor looks them up, and step halving
 ## averages the tables.
+
+## The entries of the crosstab N1 read per statement, on average (option
+## xtx.fe_n1_chunk, internal: for the tests): N1 is built from chunks of its
+## columns, each held twice while it is built (its columns read, then its
+## place in N), so that R holds N1 and one chunk, 2^22 entries of 16 bytes,
+## not N1 twice. A chunk is a scan of the crosstab in the database (0.05 to
+## 0.1 s per 1e7 entries).
+xf_n1_chunk <- function() max(1, getOption("xtx.fe_n1_chunk", 2^22))
 
 ## The scalar SQL expression of a key (xtx::design_key(): one SQL column
 ## per variable): the column itself, or one sort key for several variables,
@@ -207,7 +221,7 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         ## P1 = N1' D1^-1 B1
         ## (c.n / l.n: N1 D1^-1)
         p1 <- if (!length(ys)) {
-            q("SELECT c.idx, %s FROM %s AS c JOIN %s AS l USING (j) GROUP BY 1",
+            q("SELECT c.idx, COUNT(*) AS ne, %s FROM %s AS c JOIN %s AS l USING (j) GROUP BY 1",
               paste(sprintf("SUM((c.n / l.n) * l.%s) AS p_%s", sc, sc), collapse = ", "), ct, lv)
         } else {
             q("WITH y AS (SELECT j, %s FROM %s WHERE idx > %d GROUP BY 1) SELECT c.idx, COUNT(*) AS ne, %s, %s FROM %s AS c JOIN %s AS l USING (j) JOIN y USING (j) GROUP BY 1",
@@ -218,12 +232,10 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         P1 <- matrix(0, m, px + 1L)
         P1[p1$idx, ] <- as.matrix(p1[sprintf("p_%s", sc)])
         Ss <- matrix(0, m, length(ys))
-        ## (ns: the entries of N1 not read, those of the small FE)
-        ns <- 0
-        if (length(ys)) {
-            Ss[p1$idx, ] <- as.matrix(p1[sprintf("t%d", ys)])
-            ns <- sum(as.double(p1$ne[p1$idx > mL]))
-        }
+        ## (the entries of N1 read, and those not read, of the small FE)
+        nL <- sum(as.double(p1$ne[p1$idx <= mL]))
+        ns <- sum(as.double(p1$ne[p1$idx > mL]))
+        if (length(ys)) Ss[p1$idx, ] <- as.matrix(p1[sprintf("t%d", ys)])
         rm(p1)
         ## B_r - P1
         Brr <- unname(do.call(rbind, lapply(lev[others], `[[`, "B"))) - P1
@@ -272,13 +284,36 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         ## by N, and its blocks are not copied: xf_csc_build() in
         ## src/fe_solver.c)
         ## (without the small FE; none but small FE: no N1, R = A - S)
+        ## (in chunks of its columns when it is large, xf_n1_chunk() entries
+        ## each on average, each sorted into its place in N, which is
+        ## allocated once, xf_csc_fill() in src/fe_solver.c: N1 is held once,
+        ## and a chunk twice)
         if (mL > 0L) {
-            nt <- q("SELECT j, idx, n FROM %s%s", ct, if (length(ys)) sprintf(" WHERE idx <= %d", mL) else "")
-            b <- .Call(C_xf_csc_build, nt$idx, nt$j, as.double(nt$n), m, G[ib], 1L, G[others[1L]])
-            rm(nt)
-            N <- xf_csc(b[[1L]], b[[2L]], b[[3L]], c(m, G[ib]))
-            d1 <- 1 / b[[4L]]
-            rm(b)
+            nc <- max(1, ceiling(nL / xf_n1_chunk()))
+            cuts <- unique(round(seq(0, G[ib], length.out = nc + 1L)))
+            Np <- integer(G[ib] + 1L)
+            Ni <- integer(nL)
+            Nx <- numeric(nL)
+            cs <- numeric(G[ib])
+            pos <- 0
+            for (h in seq_len(length(cuts) - 1L)) {
+                j0 <- cuts[h]
+                j1 <- cuts[h + 1L]
+                where <- c(if (length(ys)) sprintf("idx <= %d", mL), if (length(cuts) > 2L) sprintf("j > %d AND j <= %d", j0, j1))
+                nt <- q("SELECT j, idx, n FROM %s%s", ct, if (length(where)) paste0(" WHERE ", paste(where, collapse = " AND ")) else "")
+                b <- .Call(C_xf_csc_fill, nt$idx, nt$j, nt$n, m, as.integer(j0), as.integer(j1 - j0), 1L,
+                           G[others[1L]], Ni, Nx, pos)
+                pos <- pos + nrow(nt)
+                rm(nt)
+                Np[j0 + seq_len(j1 - j0) + 1L] <- b[[1L]]
+                cs[j0 + seq_len(j1 - j0)] <- b[[2L]]
+                rm(b)
+            }
+            if (pos != nL) stop("internal error: the crosstab has fewer entries than counted", call. = FALSE)
+            N <- xf_csc(Np, Ni, Nx, c(m, G[ib]))
+            rm(Np, Ni, Nx)
+            d1 <- 1 / cs
+            rm(cs)
         } else {
             N <- xf_csc(0L, integer(0), numeric(0), c(m, 0L))
             d1 <- numeric(0)

@@ -97,7 +97,25 @@ for (fo in list(y ~ x1 + x2 | id + firm + yr, y ~ x1 + x2 | id + yr)) {
     expect_equal(vcov(a1), vcov(a0), tolerance = 1e-10, info = info)
     expect_equal(sigma(a1), sigma(a0), tolerance = 1e-12, info = info)
     for (k in names(mm$fixef)) expect_equal(a1$fixef[[k]], a0$fixef[[k]], tolerance = 1e-8, info = paste(info, k))
+    ## the crosstab read in chunks of its columns (a few hundred entries
+    ## each here): the same matrix, the same fit (up to the order of the
+    ## sums in the database, which differs from run to run)
+    op <- options(xtx.fe_n1_chunk = 300)
+    a2 <- lm_xtx(fo, con, table = "d", weights = w, vcov = ~firm)
+    a3 <- lm_xtx(fo, con, table = "d", weights = w, vcov = ~firm, fixef.rm = "none")
+    options(op)
+    a4 <- lm_xtx(fo, con, table = "d", weights = w, vcov = ~firm, fixef.rm = "none")
+    expect_identical(a2$fe_info$nnz_N, a1$fe_info$nnz_N, info = info)
+    expect_equal(coef(a2), coef(a1), tolerance = 1e-10, info = info)
+    expect_equal(vcov(a2), vcov(a1), tolerance = 1e-10, info = info)
+    expect_equal(coef(a3), coef(a4), tolerance = 1e-10, info = info)
 }
+## (a chunk of the crosstab per statement: more statements for a large
+## crosstab)
+op <- options(xtx.fe_n1_chunk = 300)
+nq <- count_queries(lm_xtx(y ~ x1 + x2 | id + firm, con, table = "d"))$count
+options(op)
+expect_true(nq > count_queries(lm_xtx(y ~ x1 + x2 | id + firm, con, table = "d"))$count)
 
 ## singletons are removed in the database, as in memory
 ds <- d

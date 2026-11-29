@@ -23,6 +23,9 @@
 #include <R.h>
 #include <Rinternals.h>
 #include "xf.h"
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 static int uf_find(int *parent, int x)
 {
@@ -67,40 +70,52 @@ SEXP xf_fe_components(SEXP i_, SEXP j_, SEXP x_, SEXP Ga_, SEXP Gb_)
     return out;
 }
 
-/* The compressed columns (p, i, x; 0-based rows in order within columns)
-   of the nrow x ncol sparse matrix with entries (i[e], j[e]) = x[e] (1-based,
-   at most one per cell, in any order): a counting sort by column, then the
-   rows of each column sorted (insertion sort: the columns of a crosstab
-   are short).  Its only memory is the result, so that a crosstab read from
-   a database as columns is held once more, not three or four times as
-   Matrix::sparseMatrix() holds it while it sorts.  Also the sums of the
-   entries of each column over the rows lo..hi (1-based, inclusive). */
-SEXP xf_csc_build(SEXP i_, SEXP j_, SEXP x_, SEXP nrow_, SEXP ncol_, SEXP lo_, SEXP hi_)
+/* Columns j0 + 1 .. j0 + ncol of a sparse matrix in compressed columns,
+   filled in place into the vectors oi and ox (0-based rows, in order within
+   columns; the matrix N1 being built by chunks of its columns, oi and ox
+   allocated once for all of it, here and nowhere else, and not yet
+   visible to R code), from position `off`: the entries (i[e], j[e]) = x[e]
+   (1-based, j in that range, at most one per cell, in any order), by a
+   counting sort by column, then the rows of each column sorted (insertion
+   sort: the columns of a crosstab are short).  No other memory than the
+   result: a crosstab read from a database is held once, and a chunk
+   twice, not three or four times as Matrix::sparseMatrix() holds it while
+   it sorts.  Returns list(p, cs): the column pointers of those columns
+   (p[c] for c = 1..ncol, the end of column c, from off), and the sums of
+   the entries of each column over the rows lo..hi (1-based, inclusive). */
+SEXP xf_csc_fill(SEXP i_, SEXP j_, SEXP x_, SEXP nrow_, SEXP j0_, SEXP ncol_, SEXP lo_, SEXP hi_,
+		 SEXP oi_, SEXP ox_, SEXP off_)
 {
     R_xlen_t ne = XLENGTH(i_);
-    if (ne > INT_MAX) error("internal error: too many entries for a sparse matrix");
-    int nr = asInteger(nrow_), nc = asInteger(ncol_), lo = asInteger(lo_), hi = asInteger(hi_);
+    int nr = asInteger(nrow_), j0 = asInteger(j0_), nc = asInteger(ncol_), lo = asInteger(lo_), hi = asInteger(hi_);
+    double off_d = asReal(off_);
+    if (TYPEOF(i_) != INTSXP || TYPEOF(j_) != INTSXP || TYPEOF(x_) != REALSXP || XLENGTH(j_) != ne ||
+	XLENGTH(x_) != ne || TYPEOF(oi_) != INTSXP || TYPEOF(ox_) != REALSXP || XLENGTH(ox_) != XLENGTH(oi_))
+	error("internal error: xf_csc_fill() arguments");
+    if (!(off_d >= 0) || off_d + (double) ne > (double) XLENGTH(oi_) || off_d + (double) ne > INT_MAX)
+	error("internal error: the crosstab has more entries than counted");
+    int off = (int) off_d;
     const int *ii = INTEGER_RO(i_), *jj = INTEGER_RO(j_);
     const double *xx = REAL_RO(x_);
-    SEXP p_ = PROTECT(allocVector(INTSXP, (R_xlen_t) nc + 1));
-    SEXP oi_ = PROTECT(allocVector(INTSXP, ne));
-    SEXP ox_ = PROTECT(allocVector(REALSXP, ne));
+    int *oi = INTEGER(oi_) + off;
+    double *ox = REAL(ox_) + off;
+    SEXP p_ = PROTECT(allocVector(INTSXP, nc));
     SEXP cs_ = PROTECT(allocVector(REALSXP, nc));
-    int *p = INTEGER(p_), *oi = INTEGER(oi_);
-    double *ox = REAL(ox_), *cs = REAL(cs_);
+    int *pe = INTEGER(p_);
+    double *cs = REAL(cs_);
+    int *p = (int *) R_alloc((size_t) nc + 1, sizeof(int));
     memset(p, 0, ((size_t) nc + 1) * sizeof(int));
-    for (int c = 0; c < nc; c++) cs[c] = 0.0;
     for (R_xlen_t e = 0; e < ne; e++) {
-	int c = jj[e], r = ii[e];
+	int c = jj[e] - j0, r = ii[e];
 	if (c < 1 || c > nc || r < 1 || r > nr) error("internal error: an entry outside the matrix");
 	p[c]++;
     }
     for (int c = 0; c < nc; c++) p[c + 1] += p[c];
-    /* (next free position of each column: p shifted, restored after) */
-    int *pos = (int *) R_alloc((size_t) nc, sizeof(int));
+    /* (next free position of each column) */
+    int *pos = (int *) R_alloc((size_t) nc + 1, sizeof(int));
     for (int c = 0; c < nc; c++) pos[c] = p[c];
     for (R_xlen_t e = 0; e < ne; e++) {
-	int c = jj[e] - 1, q = pos[c]++;
+	int c = jj[e] - j0 - 1, q = pos[c]++;
 	oi[q] = ii[e] - 1;
 	ox[q] = xx[e];
     }
@@ -118,19 +133,32 @@ SEXP xf_csc_build(SEXP i_, SEXP j_, SEXP x_, SEXP nrow_, SEXP ncol_, SEXP lo_, S
 	    ox[t + 1] = v;
 	}
 	/* the column sums in the order of the rows, as colSums() adds them */
-	{
-	    double s = 0.0;
-	    for (int q = p[c]; q < p[c + 1]; q++) if (oi[q] + 1 >= lo && oi[q] + 1 <= hi) s += ox[q];
-	    cs[c] = s;
-	}
+	double sum = 0.0;
+	for (int q = p[c]; q < p[c + 1]; q++) if (oi[q] + 1 >= lo && oi[q] + 1 <= hi) sum += ox[q];
+	cs[c] = sum;
+	pe[c] = off + p[c + 1];
     }
-    SEXP out = PROTECT(allocVector(VECSXP, 4));
+    SEXP out = PROTECT(allocVector(VECSXP, 2));
     SET_VECTOR_ELT(out, 0, p_);
-    SET_VECTOR_ELT(out, 1, oi_);
-    SET_VECTOR_ELT(out, 2, ox_);
-    SET_VECTOR_ELT(out, 3, cs_);
-    UNPROTECT(5);
+    SET_VECTOR_ELT(out, 1, cs_);
+    UNPROTECT(3);
     return out;
+}
+
+/* glibc: allocations of at least `bytes` from mmap, returned to the system
+   when freed (mallopt(M_MMAP_THRESHOLD), which also stops glibc from raising
+   that threshold as it does by default).  See xf_malloc_tune() (utils.R).
+   TRUE when set. */
+SEXP xf_malloc_mmap_threshold(SEXP bytes_)
+{
+#if defined(__GLIBC__) && defined(M_MMAP_THRESHOLD)
+    int b = asInteger(bytes_);
+    if (b == NA_INTEGER || b < 0) error("internal error: a threshold in bytes");
+    return ScalarLogical(mallopt(M_MMAP_THRESHOLD, b) == 1);
+#else
+    (void) bytes_;
+    return ScalarLogical(FALSE);
+#endif
 }
 
 /* Components of the levels of the rows lo..hi (1-based) of a sparse matrix
