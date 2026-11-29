@@ -39,10 +39,8 @@ pw <- local({
     Rf <- methods::as(Matrix::forceSymmetric(methods::as(Rf, "generalMatrix"), uplo = "L"), "CsparseMatrix")
     list(op = op, Rf = Rf, block = c(rep(1L, nfirm - 1L), rep(2L, nt - 1L)), mk = length(keep))
 })
-pcg_run <- function(R, B, precond, nthreads, Z0 = NULL) {
-    args <- list(R, B, 1e-12, 10000L, pw$block, precond, new.env(), Z0 = Z0)
-    if ("nthreads" %in% names(formals(nf$xf_fe_pcg))) args$nthreads <- nthreads
-    do.call(nf$xf_fe_pcg, args)
+pcg_run <- function(R, B, precond, nthreads) {
+    nf$xf_fe_pcg(R, B, 1e-12, 10000L, pw$block, precond, new.env(), nthreads = nthreads)
 }
 pcg_B <- lapply(c(1L, 2L, 5L), function(k) matrix(rnorm(pw$mk * k), pw$mk, k))
 pcg_hex <- function(nthreads = 1L) {
@@ -51,10 +49,7 @@ pcg_hex <- function(nthreads = 1L) {
         R <- if (path == "matfree") pw$op else pw$Rf
         pc <- if (path == "matfree") "jacobi" else "ichol"
         s <- pcg_run(R, B, pc, nthreads)
-        w <- pcg_run(R, B, pc, nthreads, Z0 = s$x + 1e-3 * B)
-        key <- paste(path, ncol(B))
-        out[[key]] <- sprintf("%a", c(s$x, s$iter, s$resid))
-        out[[paste(key, "warm")]] <- sprintf("%a", c(w$x, w$iter, w$resid))
+        out[[paste(path, ncol(B))]] <- sprintf("%a", c(s$x, s$iter, s$resid))
     }
     out
 }
@@ -88,25 +83,21 @@ for (path in c("matfree", "formed")) {
 
 # ---- columns in blocks (option xtx.fe_pcg_block): each column has its own
 # recursion, so blocks of one, two or four columns (the default) give the
-# solution of all columns together, bit for bit on one thread, with and
-# without a warm start
+# solution of all columns together, bit for bit on one thread
 B5 <- pcg_B[[3]]
 for (path in c("matfree", "formed")) {
     R <- if (path == "matfree") pw$op else pw$Rf
     pc <- if (path == "matfree") "jacobi" else "ichol"
     old <- options(xtx.fe_pcg_block = ncol(B5))
     all_cols <- pcg_run(R, B5, pc, 1L)
-    warm_all <- pcg_run(R, B5, pc, 1L, Z0 = all_cols$x + 1e-3 * B5)
     options(old)
     for (nb in c(1L, 2L, 4L)) {
         old <- options(xtx.fe_pcg_block = nb)
         blk <- pcg_run(R, B5, pc, 1L)
-        warm_blk <- pcg_run(R, B5, pc, 1L, Z0 = all_cols$x + 1e-3 * B5)
         options(old)
         expect_identical(blk$x, all_cols$x, info = paste(path, nb))
         expect_identical(blk$iter, all_cols$iter, info = paste(path, nb))
         expect_identical(blk$resid, all_cols$resid, info = paste(path, nb))
-        expect_identical(warm_blk$x, warm_all$x, info = paste(path, nb, "warm"))
         expect_true(blk$converged)
     }
 }
@@ -126,5 +117,61 @@ for (path in c("matfree", "formed")) for (th in 2:3) {
         expect_identical(blk[c("x", "iter", "resid")], all_cols[c("x", "iter", "resid")], info = paste(path, th, nb))
     }
 }
+
+# ---- a singular system whose right-hand side is not in its range: the
+# reduced system of workers, firms and industries, each firm in one
+# industry (xf_fe_system(): the references of the graphs with the workers
+# are removed, and the industries are still redundant given the firms: a
+# null space of 19 dimensions), and right-hand sides R x0 plus noise, which
+# no solution reaches. Conjugate gradients remove the part of the residual
+# outside the range when the search direction turns to the null space, and
+# solve a system whose right-hand side differs from R x0 by the order of
+# the noise, without growing along the null space; on one thread and on
+# several, by each preconditioner.
+sing <- local({
+    set.seed(12)
+    n <- 30000L
+    firm <- sample.int(400L, n, TRUE)
+    codes <- lapply(list(sample.int(3000L, n, TRUE), firm, (firm %% 20L) + 1L), function(v) match(v, sort(unique(v))))
+    G <- vapply(codes, max, 1L)
+    nk <- lapply(codes, function(cd) as.double(tabulate(cd)))
+    crosstab <- function(a, b) Matrix::sparseMatrix(i = codes[[b]], j = codes[[a]], x = 1, dims = c(G[b], G[a]))
+    opts <- nf$xf_fe_control()
+    opts$solver <- "pcg"
+    opts$form_max <- Inf
+    formed <- nf$xf_fe_system(G, nk, crosstab, opts)
+    opts$form_max <- 0
+    op <- nf$xf_fe_system(G, nk, crosstab, opts)
+    list(Rf = formed$R, op = op$R, block = formed$block, m = formed$info$m)
+})
+expect_identical(sing$m, 399L + 19L)
+ev <- eigen(as.matrix(sing$Rf), symmetric = TRUE, only.values = TRUE)$values
+expect_identical(sum(ev < 1e-9 * max(ev)), 19L)
+x0 <- matrix(rnorm(sing$m * 3L), sing$m, 3L)
+Bc <- as.matrix(sing$Rf %*% x0)
+bnorm <- sqrt(colSums(Bc^2))
+eta <- c(0, 1e-8, 1e-4)
+Bs <- Bc + sweep(matrix(rnorm(sing$m * 3L), sing$m, 3L), 2L, eta * bnorm / sqrt(sing$m), `*`)
+for (path in c("matfree", "formed jacobi", "formed ichol")) {
+    R <- if (path == "matfree") sing$op else sing$Rf
+    pc <- if (path == "formed ichol") "ichol" else "jacobi"
+    for (th in c(1L, -2L, -3L)) {
+        s <- nf$xf_fe_pcg(R, Bs, 1e-12, 10000L, sing$block, pc, new.env(), nthreads = th)
+        info <- paste(path, th)
+        expect_true(s$converged, info = info)
+        expect_identical(s$precond, pc, info = info)
+        ## (a null direction removed for each column with noise, at least)
+        expect_true(s$deflated >= 2L, info = info)
+        err <- sqrt(colSums(as.matrix(sing$Rf %*% (s$x - x0))^2)) / bnorm
+        expect_true(all(err <= 100 * eta + 1e-8), info = paste(info, paste(format(err, digits = 2), collapse = " ")))
+        ## (no growth along the null space)
+        expect_true(all(sqrt(colSums(s$x^2)) < 10 * sqrt(colSums(x0^2))), info = info)
+        expect_identical(nf$xf_fe_pcg(R, Bs, 1e-12, 10000L, sing$block, pc, new.env(), nthreads = th)$x, s$x, info = info)
+    }
+}
+## (a right-hand side in the range: nothing removed on the system with its
+## references, above)
+expect_identical(pcg_run(pw$op, pcg_B[[2L]], "jacobi", 1L)$deflated, 0L)
+expect_identical(pcg_run(pw$Rf, pcg_B[[2L]], "ichol", 1L)$deflated, 0L)
 
 design_threads(old_threads)

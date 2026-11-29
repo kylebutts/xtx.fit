@@ -1,5 +1,5 @@
-# Fits through the solver of the reduced FE system of xtx (xf_absorb()
-# and xf_fe_control(); the solver itself is tested in xtx) on small
+# Fits through each solver of the reduced FE system (xf_fe_control(); the
+# solver itself: test_absorb_solver.R, test_absorb_pcg.R) on small
 # replicas of the worker x firm panels of the fixest benchmarks: "simple"
 # (a random firm per row: high mobility, the reduced system near dense,
 # applied matrix-free) and "difficult" (firms assigned round robin: low
@@ -8,8 +8,13 @@
 # 0: matrix-free; Inf: formed) and compared with feols() at a tight
 # fixef.tol, in memory and on remote data, without warnings. With 132 firms
 # (even) and 10 years, round robin makes firm parity determine year parity:
-# the FE are collinear beyond the references of the pairwise graphs, R is
-# singular, and the solver must drop a level.
+# the FE are collinear beyond the references of the pairwise graphs and R
+# is singular. The dense factorization (the default at this size) sets the
+# level of its pivot at rounding level to zero, which gives the exact rank
+# of the FE (below). Conjugate gradients solve the singular system as it
+# is: its right-hand sides are in its range up to rounding, and no null
+# direction has to be removed here (test_fe_paths.R has a system where
+# one is).
 
 if (!requireNamespace("fixest", quietly = TRUE)) exit_file("fixest not installed")
 source("helpers.R")
@@ -95,7 +100,8 @@ for (type in c("simple", "difficult")) {
         options(op)
     }
 }
-# the default paths: the simple panel matrix-free, the difficult one formed
+# the default paths of conjugate gradients: the simple panel matrix-free,
+# the difficult one formed
 op <- options(xtx.fe_solver = "pcg")
 expect_false(lm_xtx(f3, dgp(2e5, "simple"))$fe_info$formed)
 a <- lm_xtx(f3, dgp(30360, "difficult"))

@@ -13,9 +13,8 @@
 ## the same code fits data in memory and remote data.
 ##
 ## The reduced system of the FE changes with the working weights at each
-## iteration; conjugate gradients start from the solution of the previous
-## iteration (warm start), and the numbers of iterations are kept
-## (fit$fe_iter).
+## iteration: it is set up and solved anew at each (absorb.R); the numbers
+## of iterations of conjugate gradients are kept (fit$fe_iter).
 ##
 ## Before the fit, rows whose FE level the FE fit perfectly are dropped
 ## iteratively (fixest's fixef.rm = "perfect_fit"): singletons and, when the
@@ -35,16 +34,16 @@
 ## the columns of the rows, with the FE groupings `codes`. Also: split(theta)
 ## (the coefficients of every column of x, `beta`, and the FE values, `fe`),
 ## we(theta) (the weighted residuals of the last step at its solution theta,
-## for the cluster scores) and `warm` (the state the steps keep: the
-## solution of the reduced system, a warm start for the next one, and the
-## iterations of conjugate gradients).
+## for the cluster scores) and `steps` (what the steps keep: the working
+## weights and responses of the last one, and the iterations of conjugate
+## gradients of each).
 xf_fe_units <- function(x, cols, tol, opts) {
     codes <- cols$codes
     xcols <- xf_xcols(x)
     px <- length(xcols)
     G <- vapply(codes, function(g) g$G, 1L)
     offs <- c(0L, cumsum(G))
-    warm <- new.env(parent = emptyenv())
+    steps <- new.env(parent = emptyenv())
     split <- function(theta) {
         beta <- numeric(ncol(x))
         beta[xcols] <- theta[seq_len(px)]
@@ -57,9 +56,10 @@ xf_fe_units <- function(x, cols, tol, opts) {
     wls <- function(w2, z) {
         ## (the residuals, for clustered standard errors, only for the last
         ## step: see we())
-        est <- xf_fe_core(x, list(z = z, w = w2, codes = codes), tol, opts, warm = warm, resid_final = FALSE)
-        warm$w2 <- w2
-        warm$z <- z
+        est <- xf_fe_core(x, list(z = z, w = w2, codes = codes), tol, opts, resid_final = FALSE)
+        steps$w2 <- w2
+        steps$z <- z
+        steps$iter <- c(steps$iter, est$info$iter %||% 0L)
         aliased <- c(is.na(est$b), rep(FALSE, sum(G)))
         theta <- c(est$b, unlist(est$fe, use.names = FALSE))
         theta[aliased] <- 0
@@ -67,9 +67,9 @@ xf_fe_units <- function(x, cols, tol, opts) {
     }
     ## (remotely the fitted values bind on the frame of z and w2, with which
     ## they combine)
-    we <- function(theta) warm$w2 * (warm$z - lin(theta))
+    we <- function(theta) steps$w2 * (steps$z - lin(theta))
     list(y = cols$y, W = cols$w, off = cols$off %||% 0, C = 0, n = cols$n, cbind = cols$cbind, np = px + sum(G),
-         table = TRUE, lin = lin, wls = wls, split = split, we = we, warm = warm)
+         lin = lin, wls = wls, split = split, we = we, steps = steps)
 }
 
 ## The units of a GLM with FE on remote data (see xf_fe_units()): the values
@@ -82,7 +82,7 @@ xf_fe_units_db <- function(x, cols, tol, opts) {
     keys <- cols$keys
     xcols <- xf_xcols(x)
     px <- length(xcols)
-    warm <- new.env(parent = emptyenv())
+    steps <- new.env(parent = emptyenv())
     lin <- function(theta) {
         beta <- numeric(ncol(x))
         beta[xcols] <- theta$b
@@ -93,14 +93,15 @@ xf_fe_units_db <- function(x, cols, tol, opts) {
         col_compute(eta, table = FALSE)
     }
     wls <- function(w2, z) {
-        est <- xf_fe_core(x, list(z = z, w = w2, keys = keys), tol, opts, warm = warm, resid_final = FALSE, fe_read = FALSE)
+        est <- xf_fe_core(x, list(z = z, w = w2, keys = keys), tol, opts, resid_final = FALSE, fe_read = FALSE)
+        steps$iter <- c(steps$iter, est$info$iter %||% 0L)
         b <- est$b
         aliased <- is.na(b)
         b[aliased] <- 0
         list(theta = list(b = b, fe = est$fe), rank = est$rank + est$fe_dof, aliased = aliased, est = est)
     }
     list(y = cols$y, W = cols$w, off = cols$off %||% 0, C = 0, n = cols$n, cbind = cols$cbind, np = px + length(keys),
-         table = TRUE, lin = lin, wls = wls, warm = warm,
+         table = TRUE, lin = lin, wls = wls, steps = steps,
          finite = function(theta) all(is.finite(theta$b)),
          mix = function(a, b) list(b = (a$b + b$b) / 2, fe = Map(xf_fe_table_mix, a$fe, b$fe)))
 }
@@ -167,6 +168,6 @@ xf_fe_glm_estimate <- function(x, cols, family, cf, control) {
         est$b <- replace(if (db) res$theta$b else res$theta[seq_along(est$b)], is.na(est$b), NA_real_)
         est$fe <- if (db) res$theta$fe else u$split(res$theta)$fe
         est$we <- est$absorb <- NULL
-        list(fit = xf_glm_result(res, u, res, cols, family, cf, ck, control, TRUE), est = est, fe_iter = u$warm$iter)
+        list(fit = xf_glm_result(res, u, res, cols, family, cf, ck, control, TRUE), est = est, fe_iter = u$steps$iter)
     })
 }

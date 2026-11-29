@@ -84,12 +84,14 @@ xf_fe_labels <- function(lv) {
 ## ---------------------------------------------------------------------------
 ## lm_xtx() with fixed effects
 ##
-## Only the first step differs between data in memory and remote data, as
-## it does without FE: building the design of the rows with complete model
-## variables, with the response and weights as columns (a model frame in
-## memory; a remote frame remotely). The rows used, the
-## FE codes, the removal of singletons, the estimator, the methods and the
-## predictions are one code path on the primitives.
+## The input stage is that of the fits without FE: the design of the rows
+## with complete model variables, with the response and weights as columns
+## (a model frame in memory; a remote frame remotely). In memory the rows
+## are selected and the FE coded in R (xf_fe_rows()), and the sums of the
+## estimator come from C kernels (xf_absorb()); remotely the rows are
+## selected in the database, where the largest FE stays (xf_fe_rows_db(),
+## xf_absorb_db()). The estimator (xf_fe_core()), the solver of the reduced
+## system and the methods are the same code.
 
 #' @section Fixed effects:
 #' A formula `y ~ x | fe1 + fe2` absorbs fixed effects, as
@@ -98,11 +100,13 @@ xf_fe_labels <- function(lv) {
 #' dummies or demeans the rows: it solves the normal equations from sums
 #' over rows (the design's products, sums within FE levels and crosstabs of
 #' the FE), eliminating the largest FE exactly and solving for the others
-#' densely (up to 1000 levels) or by conjugate gradients: on the reduced
+#' by the cheapest of three solvers, chosen from their costs: a dense
+#' factorization (few levels), or conjugate gradients on the reduced
 #' system formed, with an incomplete Cholesky preconditioner, when it is
-#' sparse (low mobility, such as workers who rarely change firms), and
-#' without forming it, with a Jacobi preconditioner, when it would be near
-#' dense (high mobility). The same code fits data in memory and remote
+#' sparse (low mobility, such as workers who rarely change firms), or
+#' without forming it, with a Jacobi preconditioner, when forming it would
+#' cost more (high mobility, or many levels of the other FE per level of
+#' the largest, as in long panels). The same code fits data in memory and remote
 #' data (DuckDB tables or queries, Parquet), with identical results up to
 #' rounding.
 #'
@@ -129,7 +133,8 @@ xf_fe_labels <- function(lv) {
 #'   parameters counted (`sum(levels) - (number of FE - 1)`); `fit$fe_dof_exact`
 #'   the exact rank of the FE (fixest's `K.exact = TRUE`), exact for one or
 #'   two FE and for three or more when the reduced system was factored
-#'   (otherwise `NA`).
+#'   densely (the factorization gives its rank; when conjugate gradients
+#'   are the cheaper solver, `NA`).
 #' * Methods: those of a `lm_xtx` fit (class `c("xtx_lm_fe",
 #'   "xtx_lm")`); `summary()` reports R-squared and within R-squared.
 #'   `fixef()` (the generic of fixest or nlme, when loaded) returns the FE

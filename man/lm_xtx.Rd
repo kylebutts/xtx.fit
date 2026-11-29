@@ -177,11 +177,13 @@ numeric column) or an interaction \code{a^b}. The fit never builds the FE
 dummies or demeans the rows: it solves the normal equations from sums
 over rows (the design's products, sums within FE levels and crosstabs of
 the FE), eliminating the largest FE exactly and solving for the others
-densely (up to 1000 levels) or by conjugate gradients: on the reduced
+by the cheapest of three solvers, chosen from their costs: a dense
+factorization (few levels), or conjugate gradients on the reduced
 system formed, with an incomplete Cholesky preconditioner, when it is
-sparse (low mobility, such as workers who rarely change firms), and
-without forming it, with a Jacobi preconditioner, when it would be near
-dense (high mobility). The same code fits data in memory and remote
+sparse (low mobility, such as workers who rarely change firms), or
+without forming it, with a Jacobi preconditioner, when forming it would
+cost more (high mobility, or many levels of the other FE per level of
+the largest, as in long panels). The same code fits data in memory and remote
 data (DuckDB tables or queries, Parquet), with identical results up to
 rounding.
 \itemize{
@@ -207,7 +209,8 @@ for FE not nested in the clusters. \code{fit$fe_dof} is the number of FE
 parameters counted (\verb{sum(levels) - (number of FE - 1)}); \code{fit$fe_dof_exact}
 the exact rank of the FE (fixest's \code{K.exact = TRUE}), exact for one or
 two FE and for three or more when the reduced system was factored
-(otherwise \code{NA}).
+densely (the factorization gives its rank; when conjugate gradients
+are the cheaper solver, \code{NA}).
 \item Methods: those of a \code{lm_xtx} fit (class \code{c("xtx_lm_fe", "xtx_lm")}); \code{summary()} reports R-squared and within R-squared.
 \code{fixef()} (the generic of fixest or nlme, when loaded) returns the FE
 values, also in \code{fit$fixef}: one named vector per FE, normalized with

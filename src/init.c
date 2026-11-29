@@ -6,8 +6,9 @@
 static const R_CallMethodDef CallEntries[] = {
     {"xf_fe_components", (DL_FUNC) &xf_fe_components, 4},
     {"xf_fe_ichol", (DL_FUNC) &xf_fe_ichol, 5},
-    {"xf_fe_pcg", (DL_FUNC) &xf_fe_pcg, 18},
-    {"xf_fe_schur", (DL_FUNC) &xf_fe_schur, 10},
+    {"xf_fe_pcg", (DL_FUNC) &xf_fe_pcg, 19},
+    {"xf_fe_scan", (DL_FUNC) &xf_fe_scan, 8},
+    {"xf_fe_schur", (DL_FUNC) &xf_fe_schur, 11},
     {"xf_fe_fitted_add", (DL_FUNC) &xf_fe_fitted_add, 3},
     {"xf_fe_resid", (DL_FUNC) &xf_fe_resid, 6},
     {"xf_glm_working", (DL_FUNC) &xf_glm_working, 7},

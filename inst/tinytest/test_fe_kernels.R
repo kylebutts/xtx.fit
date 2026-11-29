@@ -21,10 +21,12 @@ fd$cnt <- rpois(n, exp(0.3 * fd$x1))
 perm <- sample(n)
 
 # FE fits: identical for a given number of threads; up to rounding across
-# numbers of threads; with one thread (and the refinement step always
-# taken) the values of the package before the threaded sums, stored as
-# hexadecimal strings by sprintf("%a") (local runs only: BLAS): the file
-# holds fe_fits() as computed at ba44828 with this file's code.
+# numbers of threads; with one thread the values of the package before the
+# threaded sums, stored as hexadecimal strings by sprintf("%a") (local runs
+# only: BLAS): the file holds fe_fits() as computed at ba44828 with this
+# file's code, when every reduced system of these fits was factored
+# densely (now forced: by its cost the default takes conjugate gradients
+# for the Poisson fit).
 fe_fits <- function() {
     hex <- function(f) sprintf("%a", unname(c(coef(f), as.vector(vcov(f)), f$rss, unlist(f$fixef),
                                               f$deviance)))
@@ -35,7 +37,7 @@ fe_fits <- function() {
          f2 = hex(lm_xtx(y ~ x1 | firm + t, fd, vcov = ~t)),
          pois = hex(glm_xtx(cnt ~ x1 + x2 | id + firm, fd, family = poisson())))
 }
-op <- options(xtx.fe_refine = 1L)
+op <- options(xtx.fe_refine = 1L, xtx.fe_solver = "dense")
 design_threads(1)
 r1 <- fe_fits()
 expect_true(strict_identical(r1, fe_fits()))

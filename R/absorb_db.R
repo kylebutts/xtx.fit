@@ -143,6 +143,8 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
     block <- rep(seq_along(others), G[others])
     if (any(vapply(lev[others], function(l) any(!(l$n > 0)), NA)))
         stop("internal error: a fixed-effect level without weight", call. = FALSE)
+    if (!all(vapply(lev[others], function(l) all(is.finite(l$n)), NA)))
+        stop("NA/NaN/Inf in the sums of the weights within fixed-effect levels.", call. = FALSE)
 
     ## ---- the sums within the levels of the largest FE, and its crosstab ----
     sc <- sprintf("s_%s", cn)
@@ -151,18 +153,20 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
        paste(sprintf("ANY_VALUE(%s) AS %s", parts[[ib]], parts[[ib]]), collapse = ", "),
        paste(sprintf("SUM(w * %s) AS %s", cn, sc), collapse = ", "), v)
     pr <- which(upper.tri(diag(px + 1L), diag = TRUE), arr.ind = TRUE)
-    a1 <- unlist(q("SELECT SUM(n), SUM(CASE WHEN n > 0 THEN 0 ELSE 1 END), %s, %s FROM %s",
+    a1 <- unlist(q("SELECT SUM(n), SUM(CASE WHEN n > 0 THEN 0 ELSE 1 END), SUM(CASE WHEN isfinite(n) THEN 0 ELSE 1 END), %s, %s FROM %s",
                    paste(sprintf("SUM(%s)", sc), collapse = ", "),
                    paste(sprintf("SUM(%s * %s / n)", sc[pr[, 1L]], sc[pr[, 2L]]), collapse = ", "), lv))
     if (a1[[2L]] > 0) stop("internal error: a fixed-effect level without weight", call. = FALSE)
+    ## (sums of weights that overflow)
+    if (a1[[3L]] > 0) stop("NA/NaN/Inf in the sums of the weights within fixed-effect levels.", call. = FALSE)
     sumw <- a1[[1L]]
-    tot <- a1[2L + seq_len(px + 1L)]
+    tot <- a1[3L + seq_len(px + 1L)]
     Q1 <- matrix(0, px + 1L, px + 1L)
-    Q1[pr] <- a1[-seq_len(px + 3L)]
-    Q1[pr[, 2:1, drop = FALSE]] <- a1[-seq_len(px + 3L)]
+    Q1[pr] <- a1[-seq_len(px + 4L)]
+    Q1[pr[, 2:1, drop = FALSE]] <- a1[-seq_len(px + 4L)]
     info0 <- list(solver = "direct", m = 0L)
     Brr <- matrix(0, 0L, px + 1L)
-    solve_r <- function(B, Z0 = NULL) matrix(0, 0L, ncol(B))
+    solve_r <- function(B) matrix(0, 0L, ncol(B))
     keep <- integer(0)
     if (m > 0L) {
         ct <- tmp("ct")
@@ -223,17 +227,16 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         A <- Matrix::sparseMatrix(i = ai, j = aj, x = ax, dims = c(m, m), repr = "C")[keep, keep, drop = FALSE]
         map <- rep(-1L, m)
         map[keep] <- seq_len(mk) - 1L
-        Rk <- xf_fe_reduced(A, N, map, d1, mk, opts)
-        formed <- !inherits(Rk, "xtx_fe_op")
+        rs <- xf_fe_reduced(A, N, map, d1, mk, opts)
+        ## (less the levels at rounding level)
+        keep <- keep[rs$use]
         cache <- new.env(parent = emptyenv())
-        info0 <- list(m = mk, nnz_R = if (formed) length(Rk@x) else NA_integer_, nnz_N = length(N@x), formed = formed,
-                      ncomp = ncomp)
+        info0 <- c(rs$info, list(nnz_N = length(N@x), ncomp = ncomp))
         rm(N)
         last <- NULL
-        solve_r <- function(B, Z0 = NULL) {
+        solve_r <- function(B) {
             Z <- matrix(0, m, ncol(B))
-            sol <- xf_fe_solve(Rk, B[keep, , drop = FALSE], opts, block[keep], cache,
-                               Z0 = if (!is.null(Z0)) Z0[keep, , drop = FALSE])
+            sol <- xf_fe_solve(rs$R, B[keep, , drop = FALSE], rs$method, opts, block[keep], cache)
             Z[keep, ] <- sol$z
             sol$z <- NULL
             last <<- sol
@@ -244,12 +247,12 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
     ## ---- the operator ----
     Z <- NULL
     state <- NULL
-    project <- function(M, warm = NULL) {
-        Z <<- solve_r(Brr, warm)
+    project <- function(M) {
+        Z <<- solve_r(Brr)
         info <- if (m > 0L) c(last, info0) else info0
         if (!is.null(info$rank)) info$m <- info$rank
         info$rank <- NULL
-        list(M = M - (Q1 + crossprod(Brr, Z)), info = info, Z = Z)
+        list(M = M - (Q1 + crossprod(Brr, Z)), info = info)
     }
     effects <- function(b, j = px + 1L) Z[, j] - drop(Z[, xi, drop = FALSE] %*% b)
     variance <- function(dxx, M) dxx - tot[xi]^2 / sumw

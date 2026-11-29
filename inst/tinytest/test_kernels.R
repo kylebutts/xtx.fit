@@ -107,8 +107,13 @@ expect_identical(nf$xf_c_poisson_dev(y, mu, W), .Call(clf("xf_poisson_dev"), y, 
 expect_identical(unname(nf$xf_c_poisson_dev(nmd(y), mu, W)), nf$xf_c_poisson_dev(y, mu, W))
 expect_identical(nf$xf_c_binomial_ll(tr, yb, W, p), .Call(clf("xf_binomial_ll"), tr, yb, W, p))
 expect_identical(unname(nf$xf_c_binomial_ll(nmd(tr), yb, W, p)), nf$xf_c_binomial_ll(tr, yb, W, p))
-## the fused primitives of the FE fits: kernel on plain doubles, generic
-## code on named vectors (and on codes with attributes), same values
+## the fused primitives of the FE fits: the kernel on plain doubles and
+## codes. The residuals have generic code for fits without FE only (remote
+## columns; here named vectors), with the same values; with FE, columns or
+## codes that are not plain are an internal error (the input stage gives
+## plain ones in memory, and remote fits with FE have their own operator).
+## The fitted values have generic code with FE too (the methods on remote
+## data).
 gcodes <- Map(ns$xtx_c_codes, codes, G)
 gnamed <- lapply(gcodes, function(g) { g$codes <- nmd(g$codes); g })
 for (wt in list(NULL, ww)) {
@@ -118,11 +123,14 @@ for (wt in list(NULL, ww)) {
     expect_equal(ns$xtx_c_moments(nmd(zz), wt, n), m, tolerance = 1e-15)
     r <- nf$xf_c_fe_resid(zz, xb, wt, fe, gcodes)
     expect_identical(r, .Call(clf("xf_fe_resid"), zz, xb, wt, fe, codes, G))
-    rg <- nf$xf_c_fe_resid(nmd(zz), xb, wt, fe, gcodes)
-    expect_identical(unname(drop(rg[[1L]])), drop(r[[1L]]))
-    expect_equal(rg[[2L]], r[[2L]], tolerance = 1e-14)
-    expect_equal(rg[[3L]], r[[3L]], tolerance = 1e-14)
-    expect_identical(nf$xf_c_fe_resid(zz, xb, wt, fe, gnamed)[[1L]], drop(r[[1L]]))
+    r0 <- nf$xf_c_fe_resid(zz, xb, wt, list(), list())
+    expect_identical(r0, .Call(clf("xf_fe_resid"), zz, xb, wt, list(), list(), integer(0)))
+    rg <- nf$xf_c_fe_resid(nmd(zz), xb, wt, list(), list())
+    expect_identical(unname(rg[[1L]]), drop(r0[[1L]]))
+    expect_identical(rg[[2L]], list())
+    expect_equal(rg[[3L]], r0[[3L]], tolerance = 1e-14)
+    expect_error(nf$xf_c_fe_resid(nmd(zz), xb, wt, fe, gcodes), "internal error")
+    expect_error(nf$xf_c_fe_resid(zz, xb, wt, fe, gnamed), "internal error")
 }
 fa <- nf$xf_c_fe_add(xb, fe, gcodes)
 expect_identical(fa, .Call(clf("xf_fe_fitted_add"), xb, fe, codes))
@@ -133,15 +141,12 @@ expect_identical(nf$xf_c_fe_add(xb, list(), list()), xb)
 expect_identical(nf$xf_c_fe_add(cbind(xb, xb), lapply(fe, function(v) cbind(v, 2 * v)), gcodes),
                  cbind(xb, xb) + cbind(fe[[1L]][codes[[1L]]], 2 * fe[[1L]][codes[[1L]]]) +
                  cbind(fe[[2L]][codes[[2L]]], 2 * fe[[2L]][codes[[2L]]]))
+## the rows per level: the counts of the coding when it gave them, else
+## counted from the codes
 for (k in 1:2) {
     expect_identical(nf$xf_p_groupcount(gcodes[[k]]), as.double(tabulate(codes[[k]], G[k])))
-    expect_identical(nf$xf_p_groupcount(gnamed[[k]]), nf$xf_p_groupcount(gcodes[[k]]))
     expect_identical(nf$xf_p_groupcount(gcodes[[k]], 1:3), c(1, 2, 3))
 }
-fl <- cbind(seq_len(7L) %% 2L == 0L, seq_len(7L) > 5L)
-lf <- nf$xf_c_lookup_flags(fl, gcodes[[1L]])
-expect_identical(lf, list(fl[codes[[1L]], 1L], fl[codes[[1L]], 2L]))
-expect_identical(nf$xf_c_lookup_flags(fl, gnamed[[1L]]), lf)
 ## codes are checked before a kernel indexes by them (out of 1..G, NA)
 for (bad in list(c(codes[[1L]][-1L], 8L), c(codes[[1L]][-1L], 0L), c(codes[[1L]][-1L], NA))) {
     expect_error(.Call(clf("xf_fe_resid"), zz, xb, NULL, fe, list(bad, codes[[2L]]), G), "outside 1..G")
@@ -187,15 +192,14 @@ if (requireNamespace("duckdb", quietly = TRUE)) {
         wm <- if (!is.null(wt)) ww
         wr <- if (!is.null(wt)) rcc(wt)
         expect_equal(ns$xtx_c_moments(rcc("zz"), wr, n), ns$xtx_c_moments(zz, wm, n), tolerance = 1e-12)
-        rr <- nf$xf_c_fe_resid(rcc("zz"), rcc("xb"), wr, fe, rcodes)
-        rm <- nf$xf_c_fe_resid(zz, xb, wm, fe, gcodes)
+        ## (the residuals of remote columns: without FE)
+        rr <- nf$xf_c_fe_resid(rcc("zz"), rcc("xb"), wr, list(), list())
+        rm <- nf$xf_c_fe_resid(zz, xb, wm, list(), list())
         expect_equal(ns$xtx_p_collect(rr[[1L]]), drop(rm[[1L]]), tolerance = 1e-12)
-        expect_equal(rr[[2L]], rm[[2L]], tolerance = 1e-12)
+        expect_identical(rr[[2L]], list())
         expect_equal(rr[[3L]], rm[[3L]], tolerance = 1e-12)
+        expect_error(nf$xf_c_fe_resid(rcc("zz"), rcc("xb"), wr, fe, rcodes), "internal error")
     }
     expect_equal(ns$xtx_p_collect(nf$xf_c_fe_add(rcc("xb"), fe, rcodes)), fa, tolerance = 1e-14)
-    for (k in 1:2) expect_identical(nf$xf_p_groupcount(rcodes[[k]]), nf$xf_p_groupcount(gcodes[[k]]))
-    lr <- nf$xf_c_lookup_flags(fl, rcodes[[1L]])
-    expect_identical(lapply(lr, function(v) as.logical(ns$xtx_p_collect(v))), lf)
     test_con_done(con)
 }

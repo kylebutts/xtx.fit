@@ -3,6 +3,8 @@
  *
  *  xf_fe_components(): connected components of the bipartite graph whose
  *                      edges are the (a, b) pairs of a crosstab;
+ *  xf_fe_scan():       the diagonal of the reduced system and the cost
+ *                      of forming it, from one pass over the crosstab;
  *  xf_fe_schur():      the reduced system, formed (lower triangle);
  *  xf_fe_ichol(), xf_fe_pcg(): IC(0) and preconditioned conjugate
  *                      gradients for the reduced system, formed or
@@ -80,11 +82,16 @@ SEXP xf_fe_components(SEXP i_, SEXP j_, SEXP Ga_, SEXP Gb_)
    R by `map` (0-based, increasing, -1 for a row dropped).  Gustavson's product
    by output column: column i of the lower triangle of N diag(d) N' sums
    over the columns j of N with a nonzero in row i the entries of column j
-   at rows k >= i, which costs sum_j c_j (c_j + 1) / 2 for c_j the nonzeros
-   of column j.  Gives up (returns NULL) as soon as the lower triangle has
-   more than cap_nnz nonzeros or the sum of the squared column counts (the
-   cost of IC(0) of R) exceeds cap_work: R is then applied without being
-   formed (xf_fe_pcg() with N).
+   at rows k >= i, which costs P = sum_j c_j (c_j + 1) / 2 operations for
+   c_j the nonzeros of column j in the rows kept: known before the product
+   starts (xf_fe_scan()).  The work is P (given: work0) plus the sum of the
+   squared column counts of R (the cost of its IC(0) factor), which is
+   known as the columns come.  Gives up (returns NULL) as soon as the
+   lower triangle has more than cap_nnz nonzeros or the work exceeds
+   cap_work: R is then applied without being formed (xf_fe_pcg() with N).
+
+   xf_fe_scan(): from one pass over N, the diagonal of R (that of A less
+   the sums of d_j N_kj^2) and P.
 
    xf_fe_pcg(): conjugate gradients for R X = B, one recursion per column
    of B (the columns advance in blocks of `block` columns, which share
@@ -94,16 +101,29 @@ SEXP xf_fe_components(SEXP i_, SEXP j_, SEXP Ga_, SEXP Gb_)
    forming it (two passes over N per product; map: the 0-based index in R
    of each row of N, or -1 for a row dropped).  Preconditioned by L L'
    (IC(0) factor of R or of a block diagonal of it) or by the diagonal of R
-   when L is NULL.  X0: a starting value (n x m) or NULL (zero; also for
-   the columns where X0 is worse than zero).  Stops
+   when L is NULL.  Starts from zero.  Stops
    when every column's normwise backward error ||B - R X|| / (||R|| ||X||
    + ||B||) is below tol, with max(diag R) for ||R||: the relative
    residual ||B - R X|| / ||B|| cannot go below rounding times ||R|| ||X||
    / ||B||, large when R is ill conditioned (on such systems the recursion
-   then drifts and stalls).  Returns list(X, iterations (the largest over
-   columns), max backward error, and NULL or, when the recursion of a
-   column broke down (p'Rp <= 0: R singular, the FE collinear beyond the
-   references removed), its direction p, close to a null vector of R).
+   then drifts and stalls).
+
+   R singular (the FE collinear beyond the references removed) with a
+   right-hand side that is in its range only up to the rounding of the
+   sums it comes from: the part of the residual outside the range never
+   decreases, and once the rest is below it the search direction p turns
+   to a null vector of R, along which the solution would grow without
+   bound (and with it the backward error would fall below tol: a false
+   convergence).  A direction without curvature at working precision,
+   p'Rp <= null_tol p'Dp (D the diagonal of R), is such a null direction
+   (pcg_deflate()): the part of the residual outside the range of R and
+   the part of the solution along p are removed, and the recursion of the
+   column goes on from there, towards the solution of the system whose
+   right-hand side is in the range.
+
+   Returns list(X, iterations (the largest over columns), max backward
+   error (NaN when one is not a number), the number of null directions
+   removed).
    nthreads: on T > 1 threads (pcg_threads(): one for small systems) the
    products, sums and updates of the recursion are threaded (pcg_op,
    below: identical results for a given T); T = 1 runs the
@@ -180,79 +200,58 @@ static int int_cmp(const void *u, const void *v)
     return (a > b) - (a < b);
 }
 
+SEXP xf_fe_scan(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEXP map_, SEXP d_)
+{
+    int m = length(ap_) - 1, G = length(np_) - 1;
+    const int *ap = INTEGER(ap_), *ai = INTEGER(ai_), *np = INTEGER(np_), *ni = INTEGER(ni_);
+    const int *map = INTEGER(map_);
+    const double *ax = REAL(ax_), *nx = REAL(nx_), *d = REAL(d_);
+    SEXP diag_ = PROTECT(allocVector(REALSXP, m));
+    double *dg = REAL(diag_), P = 0.0;
+    for (int j = 0; j < m; j++) {
+	dg[j] = 0.0;
+	for (int q = ap[j]; q < ap[j + 1]; q++) if (ai[q] == j) dg[j] += ax[q];
+    }
+    for (int j = 0; j < G; j++) {
+	double c = 0.0, dj = d[j];
+	for (int q = np[j]; q < np[j + 1]; q++) {
+	    int k = map[ni[q]];
+	    if (k < 0) continue;
+	    dg[k] -= nx[q] * nx[q] * dj;
+	    c += 1.0;
+	}
+	P += c * (c + 1.0) / 2.0;
+    }
+    SEXP out = PROTECT(allocVector(VECSXP, 2));
+    SET_VECTOR_ELT(out, 0, diag_);
+    SET_VECTOR_ELT(out, 1, ScalarReal(P));
+    UNPROTECT(2);
+    return out;
+}
+
 SEXP xf_fe_schur(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEXP map_,
-		 SEXP d_, SEXP cap_nnz_, SEXP cap_work_)
+		 SEXP d_, SEXP cap_nnz_, SEXP cap_work_, SEXP work0_)
 {
     int m = length(ap_) - 1, G = length(np_) - 1;
     const int *ap = INTEGER(ap_), *ai = INTEGER(ai_), *np = INTEGER(np_), *ni = INTEGER(ni_);
     const int *map = INTEGER(map_);
     const double *ax = REAL(ax_), *nx = REAL(nx_), *d = REAL(d_);
     double cap_nnz = asReal(cap_nnz_), cap_work = asReal(cap_work_);
+    /* (the operations of the product: all of them count from the start) */
+    double work = asReal(work0_);
+    if (work > cap_work) return R_NilValue;
     int nnzN = np[G];
     int *mark = (int *) R_alloc((size_t) m + 1, sizeof(int));
     int *list = (int *) R_alloc((size_t) m + 1, sizeof(int));
     double *acc = (double *) R_alloc((size_t) m + 1, sizeof(double));
     for (int k = 0; k < m; k++) mark[k] = -1;
-    double work = 0.0;
     int ok = 1;
-    /* a probe first: the counts of 64 evenly spaced columns estimate the
-       nonzeros and the work; give up at once when either is four times
-       its cap (the exact checks below stay).  The probe reads the entries
-       of N in its 64 rows only (for each, its column and its position in
-       N), found in two passes over N: nothing of the size of N is
-       allocated for a system that is not formed (the entries of every
-       row, below, are 8 bytes per entry of N). */
-    int ns = m < 64 ? m : 64;
-    if (R_FINITE(cap_work) || R_FINITE(cap_nnz)) {
-	/* samp[k]: 1 + the index of row k among the rows probed, or 0 */
-	int *samp = (int *) R_alloc((size_t) m + 1, sizeof(int));
-	int *sp = (int *) R_alloc((size_t) ns + 2, sizeof(int));
-	int *sfill = (int *) R_alloc((size_t) ns + 2, sizeof(int));
-	for (int k = 0; k < m; k++) samp[k] = 0;
-	for (int t = 0; t < ns; t++) samp[(int) (((double) t + 0.5) * m / ns)] = t + 1;
-	for (int t = 0; t <= ns; t++) sp[t] = 0;
-	for (int q = 0; q < nnzN; q++) {
-	    int k = map[ni[q]];
-	    if (k >= 0 && samp[k]) sp[samp[k]]++;
-	}
-	for (int t = 0; t < ns; t++) sp[t + 1] += sp[t];
-	memcpy(sfill, sp, sizeof(int) * (size_t) ns);
-	int *sj = (int *) malloc(((size_t) sp[ns] + 1) * sizeof(int));
-	int *sq = (int *) malloc(((size_t) sp[ns] + 1) * sizeof(int));
-	if (!sj || !sq) { free(sj); free(sq); error("cannot allocate the reduced system"); }
-	for (int j = 0; j < G; j++)
-	    for (int q = np[j]; q < np[j + 1]; q++) {
-		int k = map[ni[q]];
-		if (k < 0 || !samp[k]) continue;
-		int e = sfill[samp[k] - 1]++;
-		sj[e] = j;
-		sq[e] = q;
-	    }
-	double ew = 0.0, en = 0.0;
-	for (int t = 0; t < ns; t++) {
-	    int i = (int) (((double) t + 0.5) * m / ns), tag = -2 - t, cnt = 0;
-	    for (int q = ap[i]; q < ap[i + 1]; q++)
-		if (mark[ai[q]] != tag) { mark[ai[q]] = tag; cnt++; }
-	    if (mark[i] != tag) { mark[i] = tag; cnt++; }
-	    for (int e = sp[t]; e < sp[t + 1]; e++) {
-		int j = sj[e];
-		for (int q = sq[e]; q < np[j + 1]; q++) {
-		    int k = map[ni[q]];
-		    if (k >= 0 && mark[k] != tag) { mark[k] = tag; cnt++; }
-		}
-	    }
-	    ew += (double) cnt * cnt;
-	    en += cnt;
-	}
-	free(sj);
-	free(sq);
-	ew *= (double) m / ns;
-	en *= (double) m / ns;
-	if (ew > 4.0 * cap_work || en > 4.0 * cap_nnz) return R_NilValue;
-	for (int k = 0; k < m; k++) mark[k] = -1;
-    }
     /* the rows of N kept: for each entry, its column and its position in N
-       (malloc: no pressure on R's garbage collector) */
+       (malloc: no pressure on R's garbage collector).  Built in full before
+       the first column: 4 ms for 2e6 entries, which a system given up at
+       its first columns (near dense) spends for nothing; indexing the rows
+       of the first columns alone first cost the systems that are formed
+       two more passes over N, 3 ms. */
     int *rp = (int *) R_alloc((size_t) m + 1, sizeof(int));
     int *fill = (int *) R_alloc((size_t) m + 1, sizeof(int));
     int *rj = (int *) malloc(((size_t) nnzN + 1) * sizeof(int));
@@ -689,26 +688,32 @@ static void pcg_apply(const pcg_op *P, const double *x, double *y)
 }
 
 /* out[c] = sum_k a[k, c] b[k, c] (interleaved, n rows) by T chunks, the
-   partial sums (at acc + t * stride) added in chunk order */
-static void pcg_dot(int n, int nc, int T, const double *a, const double *b, double *acc,
-		    size_t stride, double *out)
+   partial sums (at acc + t * stride) added in chunk order; with dg, also
+   out2[c] = sum_k dg[k] a[k, c]^2 */
+static void pcg_dot(int n, int nc, int T, const double *a, const double *b, const double *dg,
+		    double *acc, size_t stride, double *out, double *out2)
 {
 #ifdef _OPENMP
 #pragma omp parallel for num_threads(T) schedule(static)
 #endif
     for (int t = 0; t < T; t++) {
 	double *at = acc + (size_t) t * stride;
-	for (int c = 0; c < nc; c++) at[c] = 0.0;
+	for (int c = 0; c < 2 * nc; c++) at[c] = 0.0;
 	R_xlen_t k0 = xf_chunk_start(n, T, t, 1), k1 = xf_chunk_start(n, T, t + 1, 1);
 	for (R_xlen_t k = k0; k < k1; k++) {
 	    const double *ak = a + (size_t) k * nc, *bk = b + (size_t) k * nc;
 	    for (int c = 0; c < nc; c++) at[c] += ak[c] * bk[c];
+	    if (dg) for (int c = 0; c < nc; c++) at[nc + c] += dg[k] * ak[c] * ak[c];
 	}
     }
     for (int c = 0; c < nc; c++) {
-	double v = acc[c];
-	for (int t = 1; t < T; t++) v += acc[(size_t) t * stride + c];
+	double v = acc[c], v2 = acc[nc + c];
+	for (int t = 1; t < T; t++) {
+	    v += acc[(size_t) t * stride + c];
+	    v2 += acc[(size_t) t * stride + nc + c];
+	}
 	out[c] = v;
+	if (dg) out2[c] = v2;
     }
 }
 
@@ -737,30 +742,78 @@ static int pcg_threads(int requested, int n, int nc, double nnzA, double nnzN)
 typedef struct {
     int n, G, use_ic, maxit, T;
     const int *ap, *ai, *np, *ni, *mp, *lp, *li;
-    const double *ax, *nx, *d, *lx, *dinv;
-    double tol, bmin, dmax;
+    const double *ax, *nx, *d, *lx, *dinv, *dg;	/* dg: the diagonal of R, dinv its inverse */
+    double tol, bmin, dmax, null_tol;
     const pcg_op *P;
-    double *x, *r, *z, *pv, *Ap, *w, *s, *bn, *rz, *res, *alpha, *beta, *acc, *pap, *rr, *xx, *rzn;
-    int *done, *its;
+    double *x, *r, *z, *pv, *Ap, *w, *s, *bn, *rz, *res, *alpha, *beta, *acc, *pap, *pdp, *rr, *xx, *rzn;
+    double *t1, *t2;		/* two vectors of n, for pcg_deflate() */
+    int *done, *its, *fresh;
     size_t stride;
-    double *nullv;		/* the direction of the first breakdown, or NULL */
+    int ndefl;			/* null directions removed */
 } pcg_sys;
 
-/* The recursions of one block of nc columns: B, X0 (or NULL) and X are
-   n x nc, by column.  Raises *itmax and *resmax to the block's largest
-   number of iterations and backward error. */
-static void pcg_block(pcg_sys *S, int nc, const double *B, const double *X0, double *X,
-		      int *itmax, double *resmax)
+/* The search direction p of column c (of nc, interleaved) is a null
+   direction of R.  With M the preconditioner (L L', or the diagonal of R)
+   and p along the part of the preconditioned residual in the null space,
+   r - M p (p'r) / (p'M p) is orthogonal to the null space of R, whatever
+   its dimension: the residual of a system with a solution.  x loses its
+   part along p, x - b p with b = (p'M x) / (p'M p): what the steps so far
+   added of it, by which x had grown; the residual follows (+ b R p: R p
+   is small, b is not).  Returns 0 when p'M p is not a positive number
+   (nothing removed). */
+static int pcg_deflate(pcg_sys *S, int nc, int c)
+{
+    const int n = S->n;
+    const double *pv = S->pv, *Ap = S->Ap;
+    double *x = S->x, *r = S->r, *y = S->t1, *Mp = S->t2;
+    double pMp = 0.0, pr = 0.0, Mpx = 0.0;
+    if (S->use_ic) {
+	/* M p = L (L'p) */
+	const int *cp = S->lp, *ri = S->li;
+	const double *L = S->lx;
+	for (int k = 0; k < n; k++) {
+	    double v = 0.0;
+	    for (int q = cp[k]; q < cp[k + 1]; q++) v += L[q] * pv[(size_t) ri[q] * nc + c];
+	    y[k] = v;
+	    Mp[k] = 0.0;
+	}
+	for (int k = 0; k < n; k++)
+	    for (int q = cp[k]; q < cp[k + 1]; q++) Mp[ri[q]] += L[q] * y[k];
+    } else {
+	for (int k = 0; k < n; k++) Mp[k] = S->dg[k] * pv[(size_t) k * nc + c];
+    }
+    for (int k = 0; k < n; k++) {
+	size_t i = (size_t) k * nc + c;
+	pMp += pv[i] * Mp[k];
+	pr += pv[i] * r[i];
+	Mpx += Mp[k] * x[i];
+    }
+    if (!(pMp > 0.0) || !R_FINITE(pMp)) return 0;
+    double a = pr / pMp, b = Mpx / pMp;
+    for (int k = 0; k < n; k++) {
+	size_t i = (size_t) k * nc + c;
+	r[i] += b * Ap[i] - a * Mp[k];
+	x[i] -= b * pv[i];
+    }
+    S->ndefl++;
+    return 1;
+}
+
+/* The recursions of one block of nc columns: B and X are n x nc, by
+   column.  Raises *itmax and *resmax to the block's largest number of
+   iterations and backward error (*resmax: NaN once a backward error is
+   not a number). */
+static void pcg_block(pcg_sys *S, int nc, const double *B, double *X, int *itmax, double *resmax)
 {
     const int n = S->n, G = S->G, use_ic = S->use_ic, maxit = S->maxit, T = S->T;
     const int *ap = S->ap, *ai = S->ai, *np = S->np, *ni = S->ni, *mp = S->mp;
     const int *lp = S->lp, *li = S->li;
-    const double *ax = S->ax, *nx = S->nx, *d = S->d, *lx = S->lx, *dinv = S->dinv;
-    const double tol = S->tol, bmin = S->bmin, dmax = S->dmax;
+    const double *ax = S->ax, *nx = S->nx, *d = S->d, *lx = S->lx, *dinv = S->dinv, *dg = S->dg;
+    const double tol = S->tol, bmin = S->bmin, dmax = S->dmax, null_tol = S->null_tol;
     double *x = S->x, *r = S->r, *z = S->z, *pv = S->pv, *Ap = S->Ap, *w = S->w, *s = S->s;
     double *bn = S->bn, *rz = S->rz, *res = S->res, *alpha = S->alpha, *beta = S->beta;
-    double *acc = S->acc, *pap = S->pap, *rr = S->rr, *xx = S->xx, *rzn = S->rzn;
-    int *done = S->done, *its = S->its;
+    double *acc = S->acc, *pap = S->pap, *pdp = S->pdp, *rr = S->rr, *xx = S->xx, *rzn = S->rzn;
+    int *done = S->done, *its = S->its, *fresh = S->fresh;
     const size_t stride = S->stride;
     /* vectors of n + 1 rows: row n (zero) stands for the rows dropped */
     size_t nn = (size_t) n * nc, len = ((size_t) n + 1) * nc;
@@ -780,26 +833,9 @@ static void pcg_block(pcg_sys *S, int nc, const double *B, const double *X0, dou
 	double t = 0.0;
 	for (int k = 0; k < n; k++) t += b[k] * b[k];
 	bn[c] = sqrt(t);
-	for (int k = 0; k < n; k++) {
-	    x[(size_t) k * nc + c] = X0 ? X0[(size_t) n * c + k] : 0.0;
-	    r[(size_t) k * nc + c] = b[k];
-	}
+	/* (x starts from zero: r = b) */
+	for (int k = 0; k < n; k++) r[(size_t) k * nc + c] = b[k];
 	its[c] = 0;
-    }
-    if (X0) {
-	if (T > 1) pcg_apply(&P, x, Ap);
-	else fe_op(n, nc, ap, ai, ax, G, np, ni, mp, nx, d, x, Ap, s, w);
-	for (size_t t = 0; t < nn; t++) r[t] -= Ap[t];
-	/* a starting value worse than zero (residual above ||b||) is dropped */
-	for (int c = 0; c < nc; c++) {
-	    double t = 0.0;
-	    for (int k = 0; k < n; k++) t += r[(size_t) k * nc + c] * r[(size_t) k * nc + c];
-	    if (sqrt(t) > bn[c])
-		for (int k = 0; k < n; k++) {
-		    x[(size_t) k * nc + c] = 0.0;
-		    r[(size_t) k * nc + c] = B[(size_t) n * c + k];
-		}
-	}
     }
     /* normwise backward error of column c: ||r|| / (max(diag R) ||x|| +
        max(||b||, bmin)), max(diag R) standing for ||R|| (a lower bound);
@@ -816,7 +852,6 @@ static void pcg_block(pcg_sys *S, int nc, const double *B, const double *X0, dou
     for (int c = 0; c < nc; c++) {
 	if (bn[c] == 0.0) {
 	    /* zero right-hand side: zero solution */
-	    for (int k = 0; k < n; k++) x[(size_t) k * nc + c] = 0.0;
 	    res[c] = 0.0;
 	} else {
 	    BACKERR(c);
@@ -842,17 +877,15 @@ static void pcg_block(pcg_sys *S, int nc, const double *B, const double *X0, dou
 	    if (!active || it >= maxit) break;
 	    it++;
 	    pcg_apply(&P, pv, Ap);
-	    pcg_dot(n, nc, T, pv, Ap, acc, stride, pap);
+	    pcg_dot(n, nc, T, pv, Ap, dg, acc, stride, pap, pdp);
 	    for (int c = 0; c < nc; c++) {
 		alpha[c] = 0.0;
+		fresh[c] = 0;
 		if (done[c]) continue;
-		if (!(pap[c] > 0.0)) {
-		    /* p'Rp <= 0: as below */
-		    done[c] = 1;
-		    if (!S->nullv) {
-			S->nullv = (double *) R_alloc((size_t) n + 1, sizeof(double));
-			for (int k = 0; k < n; k++) S->nullv[k] = pv[(size_t) k * nc + c];
-		    }
+		if (!(pap[c] > null_tol * pdp[c])) {
+		    /* a null direction: as below */
+		    if (pcg_deflate(S, nc, c)) fresh[c] = 1;
+		    else { done[c] = 1; res[c] = R_NaN; }
 		    continue;
 		}
 		alpha[c] = rz[c] / pap[c];
@@ -902,12 +935,13 @@ static void pcg_block(pcg_sys *S, int nc, const double *B, const double *X0, dou
 	    if (use_ic) {
 		memcpy(z, r, sizeof(double) * nn);
 		ic_solve(n, nc, lp, li, lx, z);
-		pcg_dot(n, nc, T, r, z, acc, stride, rzn);
+		pcg_dot(n, nc, T, r, z, NULL, acc, stride, rzn, NULL);
 	    }
 	    for (int c = 0; c < nc; c++) {
 		beta[c] = 0.0;
 		if (done[c]) continue;
-		beta[c] = rzn[c] / rz[c];
+		/* (after a null direction: p = z) */
+		if (!fresh[c]) beta[c] = rzn[c] / rz[c];
 		rz[c] = rzn[c];
 	    }
 #ifdef _OPENMP
@@ -929,17 +963,21 @@ static void pcg_block(pcg_sys *S, int nc, const double *B, const double *X0, dou
 	fe_op(n, nc, ap, ai, ax, G, np, ni, mp, nx, d, pv, Ap, s, w);
 	for (int c = 0; c < nc; c++) {
 	    alpha[c] = 0.0;
+	    fresh[c] = 0;
 	    if (done[c]) continue;
-	    double pap = 0.0;
-	    for (int k = 0; k < n; k++) pap += pv[(size_t) k * nc + c] * Ap[(size_t) k * nc + c];
-	    if (!(pap > 0.0)) {
-		/* p'Rp <= 0: R is singular (rounding makes it slightly
-		   indefinite) and p is close to a null vector */
-		done[c] = 1;
-		if (!S->nullv) {
-		    S->nullv = (double *) R_alloc((size_t) n + 1, sizeof(double));
-		    for (int k = 0; k < n; k++) S->nullv[k] = pv[(size_t) k * nc + c];
-		}
+	    double pap = 0.0, pdp = 0.0;
+	    for (int k = 0; k < n; k++) {
+		double pk = pv[(size_t) k * nc + c];
+		pap += pk * Ap[(size_t) k * nc + c];
+		pdp += dg[k] * pk * pk;
+	    }
+	    if (!(pap > null_tol * pdp)) {
+		/* p'Rp at the rounding level of p'Dp: R is singular and p is
+		   a null vector.  No step along it: the residual is made that
+		   of a system with a solution, and the recursion restarts from
+		   it (a column that cannot be: never converged) */
+		if (pcg_deflate(S, nc, c)) fresh[c] = 1;
+		else { done[c] = 1; res[c] = R_NaN; }
 		continue;
 	    }
 	    alpha[c] = rz[c] / pap;
@@ -962,7 +1000,8 @@ static void pcg_block(pcg_sys *S, int nc, const double *B, const double *X0, dou
 	    if (done[c]) continue;
 	    double t = 0.0;
 	    for (int k = 0; k < n; k++) t += r[(size_t) k * nc + c] * z[(size_t) k * nc + c];
-	    beta[c] = t / rz[c];
+	    /* (after a null direction: p = z) */
+	    if (!fresh[c]) beta[c] = t / rz[c];
 	    rz[c] = t;
 	}
 	for (int k = 0; k < n; k++)
@@ -977,15 +1016,16 @@ static void pcg_block(pcg_sys *S, int nc, const double *B, const double *X0, dou
     for (int c = 0; c < nc; c++) {
 	for (int k = 0; k < n; k++) X[(size_t) n * c + k] = x[(size_t) k * nc + c];
 	if (its[c] > *itmax) *itmax = its[c];
-	if (res[c] > *resmax) *resmax = res[c];
+	/* (a backward error that is not a number stays: never converged) */
+	if (!(res[c] <= *resmax)) *resmax = res[c];
     }
 }
 
 /* (block: the columns of B advance in blocks of that many columns, each
    column with its own recursion: the results do not depend on it.) */
 SEXP xf_fe_pcg(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEXP map_, SEXP d_,
-	       SEXP lp_, SEXP li_, SEXP lx_, SEXP B_, SEXP X0_, SEXP bmin_, SEXP tol_, SEXP maxit_,
-	       SEXP nthreads_, SEXP block_)
+	       SEXP diag_, SEXP lp_, SEXP li_, SEXP lx_, SEXP B_, SEXP bmin_, SEXP tol_, SEXP null_tol_,
+	       SEXP maxit_, SEXP nthreads_, SEXP block_)
 {
     int n = nrows(B_), ncols_B = ncols(B_);
     int block = asInteger(block_);
@@ -1016,6 +1056,7 @@ SEXP xf_fe_pcg(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEXP 
     S.li = use_ic ? INTEGER(li_) : NULL;
     S.lx = use_ic ? REAL(lx_) : NULL;
     S.tol = asReal(tol_);
+    S.null_tol = asReal(null_tol_);
     S.bmin = asReal(bmin_);
     S.maxit = asInteger(maxit_);
     SEXP X_ = PROTECT(allocMatrix(REALSXP, n, ncols_B));
@@ -1041,21 +1082,36 @@ SEXP xf_fe_pcg(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEXP 
     S.beta = (double *) R_alloc((size_t) nc + 1, sizeof(double));
     S.done = (int *) R_alloc((size_t) nc + 1, sizeof(int));
     S.its = (int *) R_alloc((size_t) nc + 1, sizeof(int));
-    /* the diagonal of R, for the Jacobi preconditioner */
+    S.fresh = (int *) R_alloc((size_t) nc + 1, sizeof(int));
+    S.pdp = (double *) R_alloc((size_t) nc + 1, sizeof(double));
+    S.t1 = (double *) R_alloc((size_t) n + 1, sizeof(double));
+    S.t2 = (double *) R_alloc((size_t) n + 1, sizeof(double));
+    /* the diagonal of R (dg), for the Jacobi preconditioner (dinv) and the
+       curvature of a search direction: given (diag_: that of xf_fe_scan(),
+       the same sums), or computed here, with a pass over N when R is not
+       formed */
     double *dinv = (double *) R_alloc((size_t) n + 1, sizeof(double));
+    double *dg = (double *) R_alloc((size_t) n + 1, sizeof(double));
     double dmax = 0.0;
-    for (int j = 0; j < n; j++) {
-	dinv[j] = 0.0;
-	for (int q = ap[j]; q < ap[j + 1]; q++) if (ai[q] == j) dinv[j] += ax[q];
+    if (!isNull(diag_)) {
+	if (length(diag_) != n) error("internal error: the diagonal of the reduced system");
+	memcpy(dinv, REAL(diag_), sizeof(double) * (size_t) n);
+    } else {
+	for (int j = 0; j < n; j++) {
+	    dinv[j] = 0.0;
+	    for (int q = ap[j]; q < ap[j + 1]; q++) if (ai[q] == j) dinv[j] += ax[q];
+	}
+	if (mf)
+	    for (int j = 0; j < G; j++)
+		for (int q = np[j]; q < np[j + 1]; q++) dinv[mp[ni[q]]] -= nx[q] * nx[q] * d[j];
     }
-    if (mf)
-	for (int j = 0; j < G; j++)
-	    for (int q = np[j]; q < np[j + 1]; q++) dinv[mp[ni[q]]] -= nx[q] * nx[q] * d[j];
     for (int j = 0; j < n; j++) {
 	if (dinv[j] > dmax) dmax = dinv[j];
-	dinv[j] = dinv[j] > 0.0 ? 1.0 / dinv[j] : 1.0;
+	dg[j] = dinv[j] > 0.0 ? dinv[j] : 1.0;
+	dinv[j] = 1.0 / dg[j];
     }
     S.dinv = dinv;
+    S.dg = dg;
     S.dmax = dmax;
     /* T > 1: the products, sums and updates of the recursions on T threads
        (pcg_op, built once for all the blocks); T = 1: the single-threaded
@@ -1086,21 +1142,13 @@ SEXP xf_fe_pcg(SEXP ap_, SEXP ai_, SEXP ax_, SEXP np_, SEXP ni_, SEXP nx_, SEXP 
     double resmax = 0.0;
     for (int c0 = 0; c0 < ncols_B; c0 += block) {
 	int ncb = ncols_B - c0 < block ? ncols_B - c0 : block;
-	pcg_block(&S, ncb, REAL(B_) + (size_t) n * c0, isNull(X0_) ? NULL : REAL(X0_) + (size_t) n * c0,
-		  REAL(X_) + (size_t) n * c0, &itmax, &resmax);
-    }
-    SEXP nullv_ = R_NilValue;
-    int nprot = 1;
-    if (S.nullv) {
-	nullv_ = PROTECT(allocVector(REALSXP, n));
-	nprot++;
-	memcpy(REAL(nullv_), S.nullv, sizeof(double) * (size_t) n);
+	pcg_block(&S, ncb, REAL(B_) + (size_t) n * c0, REAL(X_) + (size_t) n * c0, &itmax, &resmax);
     }
     SEXP out = PROTECT(allocVector(VECSXP, 4));
     SET_VECTOR_ELT(out, 0, X_);
     SET_VECTOR_ELT(out, 1, ScalarInteger(itmax));
     SET_VECTOR_ELT(out, 2, ScalarReal(resmax));
-    SET_VECTOR_ELT(out, 3, nullv_);
-    UNPROTECT(nprot + 1);
+    SET_VECTOR_ELT(out, 3, ScalarInteger(S.ndefl));
+    UNPROTECT(2);
     return out;
 }

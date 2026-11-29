@@ -336,7 +336,7 @@ xf_glm_fit <- function(x, cols, family, start, control, intercept, compress, cen
         u <- xf_glm_units(pt$x, pt$z, W, if (!is.null(pt$keys)) pt$keys[, 1L], tol, C)
         ## (NULL: the starting values of the patterns are not valid, as the
         ## mean of responses that are; the fit is then on the rows)
-        if (is.finite(C)) res <- xf_irls(u, cf, control, ck$n, start)
+        res <- xf_irls(u, cf, control, ck$n, start)
     }
     compressed <- !is.null(res)
     if (!compressed) {

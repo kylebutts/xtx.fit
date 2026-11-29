@@ -20,8 +20,9 @@ dgp <- function(n, type, seed = 42) {
     data.frame(y, x1, x2, indiv_id, year, firm_id)
 }
 
-# Warm start: xf_fe_apply() from the solution of a nearby system gives the
-# same solution in fewer iterations, on both paths
+# xf_fe_apply() through each solver of the reduced system (conjugate
+# gradients on the system applied without being formed, or formed; the
+# dense factorization): the same solution
 ns <- asNamespace("xtx")
 nf <- asNamespace("xtx.fit")
 ## (the layers of the fits are internal to xtx.fit: reached through its namespace)
@@ -30,41 +31,46 @@ d <- dgp(30360, "simple")
 codes <- lapply(d[c("indiv_id", "year", "firm_id")], function(v) match(v, sort(unique(v))))
 G <- vapply(codes, max, 1L)
 gsum <- function(v) lapply(codes, function(cd) matrix(rowsum(v, cd, reorder = TRUE)[, 1L], ncol = 1L))
-for (fm in c(0, Inf)) {
+## (the FE values are unique up to normalization: compare their sums)
+fsum <- function(A) Reduce(`+`, lapply(seq_along(G), function(k) A[[k]][codes[[k]], 1L]))
+for (w in list(rep(1, nrow(d)), runif(nrow(d), 0.5, 2))) {
+    nk <- lapply(codes, function(cd) rowsum(w, cd, reorder = TRUE)[, 1L])
+    crosstab <- function(a, b) Matrix::sparseMatrix(i = codes[[b]], j = codes[[a]], x = w,
+                                                   dims = c(G[b], G[a]))
+    v <- rnorm(nrow(d))
     opts <- xf_fe_control()
-    opts$solver <- "pcg"
-    opts$form_max <- fm
-    for (w in list(rep(1, nrow(d)), runif(nrow(d), 0.5, 2))) {
-        nk <- lapply(codes, function(cd) rowsum(w, cd, reorder = TRUE)[, 1L])
-        crosstab <- function(a, b) Matrix::sparseMatrix(i = codes[[b]], j = codes[[a]], x = w,
-                                                       dims = c(G[b], G[a]))
+    opts$solver <- "dense"
+    sys <- nf$xf_fe_system(G, nk, crosstab, opts)
+    expect_identical(sys$method, "dense")
+    ref <- nf$xf_fe_apply(sys, gsum(w * v))
+    expect_identical(ref$info$solver, "dense")
+    ## (the factor is computed once per system: a second solve gives the
+    ## same values)
+    expect_identical(nf$xf_fe_apply(sys, gsum(w * v))$A, ref$A)
+    for (fm in c(0, Inf)) {
+        opts$solver <- "pcg"
+        opts$form_max <- fm
         sys <- nf$xf_fe_system(G, nk, crosstab, opts)
         expect_equal(sys$info$formed, is.infinite(fm))
-        v <- rnorm(nrow(d))
+        expect_identical(sys$method, if (is.infinite(fm)) "ichol" else "jacobi")
         s0 <- nf$xf_fe_apply(sys, gsum(w * v))
-        v2 <- v + 1e-3 * rnorm(nrow(d))
-        cold <- nf$xf_fe_apply(sys, gsum(w * v2))
-        warm <- nf$xf_fe_apply(sys, gsum(w * v2), Z0 = s0$Z)
-        expect_true(warm$info$iter < cold$info$iter, info = paste(fm, warm$info$iter, cold$info$iter))
-        expect_equal(warm$Q, cold$Q, tolerance = 1e-10)
-        ## (the FE values are unique up to normalization: compare their sums)
-        fsum <- function(A) Reduce(`+`, lapply(seq_along(G), function(k) A[[k]][codes[[k]], 1L]))
-        expect_equal(fsum(warm$A), fsum(cold$A), tolerance = 1e-8)
-        ## a starting value worse than zero is dropped
-        bad <- nf$xf_fe_apply(sys, gsum(w * v2), Z0 = 1e6 * s0$Z + 1)
-        expect_equal(bad$info$iter, cold$info$iter)
-        expect_equal(fsum(bad$A), fsum(cold$A), tolerance = 1e-8)
+        expect_identical(s0$info$solver, "pcg")
+        expect_true(s0$info$iter > 0L && s0$info$resid <= 1e-12, info = paste(fm))
+        expect_equal(s0$Q, ref$Q, tolerance = 1e-10)
+        expect_equal(fsum(s0$A), fsum(ref$A), tolerance = 1e-8)
     }
 }
 
 
-# The rule that forms the reduced system or not (xf_fe_reduced(),
-# xf_fe_schur() in src/fe_solver.c), against the same rule computed from
-# the system formed in full: the probe of 64 evenly spaced columns (their
-# counts scaled to all columns: more than four times a cap gives up), then
-# the exact caps (the nonzeros of the lower triangle at most min(form_max,
-# 1) times those of N, the sum of its squared column counts at most
-# form_max times). The probe reads the entries of N in its rows only.
+# The rule that decides how the reduced system is solved (xf_fe_reduced(),
+# xf_fe_scan() and xf_fe_schur() in src/fe_solver.c), against the same
+# rule computed from the system formed in full. With P the operations of
+# Gustavson's product (sum_j c_j (c_j + 1) / 2, c_j the levels kept that
+# level j of the largest FE meets), W the sum of the squared column counts
+# of the lower triangle of R and B = form_max times nnz(N): conjugate
+# gradients (solver "pcg") form R when its lower triangle has at most
+# min(form_max, 1) nnz(N) nonzeros and P + W <= B; the default solver
+# factors it densely when P + (m^3 / 3) / 10 <= B, else as "pcg".
 # Also: the matrices of the system are valid matrices of Matrix (their
 # slots are set without the checks of new()), those Matrix builds.
 set.seed(3)
@@ -95,27 +101,53 @@ for (cs in list(list(n = 30360, type = "simple"), list(n = 30360, type = "round"
     m <- full$info$m
     nnzN <- max(full$info$nnz_N, m)
     cnt <- diff(Rf@p)
-    ns <- min(m, 64L)
-    probed <- floor((seq_len(ns) - 0.5) * m / ns) + 1L
-    ew <- sum(cnt[probed]^2) * m / ns
-    en <- sum(cnt[probed]) * m / ns
+    W <- sum(cnt^2)
+    cj <- diff(methods::as(methods::as(Nt[full$keep, , drop = FALSE], "generalMatrix"), "CsparseMatrix")@p)
+    P <- sum(cj * (cj + 1) / 2)
+    ## (the scan of the crosstab: the diagonal of R and P)
+    A0 <- methods::as(methods::as(Matrix::tril(Af)[full$keep, full$keep], "generalMatrix"), "CsparseMatrix")
+    N0 <- methods::as(methods::as(Nt, "generalMatrix"), "CsparseMatrix")
+    map <- rep(-1L, nrow(Nt))
+    map[full$keep] <- seq_len(m) - 1L
+    sc <- .Call(nf$C_xf_fe_scan, A0@p, A0@i, A0@x, N0@p, N0@i, N0@x, map, 1 / nk[[o[1L]]])
+    expect_equal(sc[[1L]], Matrix::diag(Rref), tolerance = 1e-10, info = cs$type)
+    expect_identical(sc[[2L]], P, info = cs$type)
     seen <- logical(0)
     for (fm in c(0.25, 0.5, 1, 2, 5, 10, 25, 50, 100, 1000, 1e5)) {
         opts$form_max <- fm
         sys <- nf$xf_fe_system(G, nk, crosstab, opts)
-        want <- !(ew > 4 * fm * nnzN || en > 4 * min(fm, 1) * nnzN) && sum(cnt) <= min(fm, 1) * nnzN &&
-            sum(cnt^2) <= fm * nnzN
+        want <- sum(cnt) <= min(fm, 1) * nnzN && P + W <= fm * nnzN
         expect_identical(sys$info$formed, want, info = paste(cs$type, cs$n, "form_max =", fm))
+        expect_identical(sys$method, if (want) "ichol" else "jacobi", info = paste(cs$type, cs$n, "form_max =", fm))
         seen <- c(seen, sys$info$formed)
         if (sys$info$formed) {
             expect_identical(sys$R, Rf, info = paste(cs$type, "formed", fm))
         } else {
             A <- sys$R$A
             expect_true(isTRUE(methods::validObject(A)))
-            expect_identical(A, methods::as(methods::as(Matrix::tril(Af)[full$keep, full$keep], "generalMatrix"), "CsparseMatrix"),
-                             info = paste(cs$type, "A", fm))
+            expect_identical(A, A0, info = paste(cs$type, "A", fm))
         }
+        ## the default solver: the dense factorization when it fits the bound
+        oa <- opts
+        oa$solver <- "auto"
+        sa <- nf$xf_fe_system(G, nk, crosstab, oa)
+        dense <- P + m^3 / 3 / 10 <= fm * nnzN
+        expect_identical(sa$method, if (dense) "dense" else sys$method, info = paste(cs$type, cs$n, "auto, form_max =", fm))
+        expect_identical(sa$info$formed, dense || want, info = paste(cs$type, cs$n, "auto, form_max =", fm))
+        seen_dense <- c(if (fm == 0.25) logical(0) else seen_dense, dense)
     }
-    ## (both outcomes are tested)
+    ## (both outcomes are tested, of each rule)
     expect_true(any(seen) && !all(seen), info = paste(cs$type, cs$n))
+    expect_true(any(seen_dense) && !all(seen_dense), info = paste(cs$type, cs$n))
+    ## precond = "jacobi": the same system, Jacobi on it; "ichol": always formed
+    opts$form_max <- 25
+    opts$precond <- "jacobi"
+    sj <- nf$xf_fe_system(G, nk, crosstab, opts)
+    expect_identical(sj$method, "jacobi")
+    expect_identical(sj$info$formed, sum(cnt) <= nnzN && P + W <= 25 * nnzN)
+    opts$form_max <- 0
+    opts$precond <- "ichol"
+    si <- nf$xf_fe_system(G, nk, crosstab, opts)
+    expect_identical(si$method, "ichol")
+    expect_true(si$info$formed)
 }

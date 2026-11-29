@@ -86,14 +86,15 @@ xf_c_fe_add <- function(f, fe, codes) {
     f
 }
 
-## The residuals of a fit with fixed effects and their sums, from the
-## response z, the fitted values of the design xb, the weights w (NULL for
-## none), the FE values fe and codes (per FE, a xtx_c_codes() grouping):
-## with e = z - xf_c_fe_add(xb, fe, codes) and we = w e (e without
-## weights), list(we, the sums of we within the levels of each FE (one
-## G_k x 1 matrix per FE, as group_sums()), sum(we e)). In memory one
-## pass (we comes as an n x 1 matrix, which products take without a copy);
-## remotely one query for the sums (group_sums()).
+## The residuals of a fit and their sums, from the response z, the fitted
+## values of the design xb, the weights w (NULL for none), the FE values fe
+## and codes (per FE, a xtx_c_codes() grouping): with e = z - xb - the FE
+## values of the rows' levels and we = w e (e without weights), list(we,
+## the sums of we within the levels of each FE (one G_k x 1 matrix per FE),
+## sum(we e)). In memory one pass in C (we comes as an n x 1 matrix, which
+## products take without a copy). Remote columns: fits without FE only
+## (with FE the residuals of remote data are those of xf_absorb_db()), one
+## query for the sum.
 xf_c_fe_resid <- function(z, xb, w, fe, codes) {
     if (xf_plain(z) && xf_plain(xb) && (is.null(w) || xf_plain(w)) && all(vapply(fe, xf_plain, NA)) &&
         all(vapply(codes, xf_plain_codes, NA))) {
@@ -101,27 +102,18 @@ xf_c_fe_resid <- function(z, xb, w, fe, codes) {
         return(.Call(C_xf_fe_resid, z, xb, w, fe, lapply(codes, `[[`, "codes"),
                      vapply(codes, function(g) g$G, 1L)))
     }
-    e <- z - xf_c_fe_add(xb, fe, codes)
+    ## (the input stage gives plain columns and codes in memory: xf_fe_rows())
+    if (length(codes)) stop("internal error: the residuals of fixed effects need plain columns", call. = FALSE)
+    e <- z - xb
     we <- if (is.null(w)) e else w * e
-    if (!length(codes)) return(list(we, list(), xf_sums(we * e)))
-    gs <- group_sums(we, codes, total = we * e)
-    list(we, gs$groups, gs$total)
+    list(we, list(), xf_sums(we * e))
 }
 
-## The rows per level of a xtx_c_codes() grouping, as doubles (`n`: those
-## counts when known, as xtx_c_dense_codes() gives them in memory).
+## The rows per level of a xtx_c_codes() grouping in memory, as doubles
+## (`n`: those counts when the coding gave them, xtx_fe_code() of 'xtx';
+## not for keys coded by match(), such as dates).
 xf_p_groupcount <- function(group, n = NULL) {
     if (!is.null(n)) return(as.double(n))
-    if (xf_plain_codes(group)) return(as.double(tabulate(group$codes, nbins = group$G)))
-    group_sums(col_const(group$codes, 1), group)[, 1L]
-}
-
-## Sums and lookups built on the primitives of 'xtx'.
-
-xf_c_lookup_flags <- function(flags, key) {
-    if (xf_plain_codes(key)) return(lapply(seq_len(ncol(flags)), function(j) flags[, j][key$codes]))
-    storage.mode(flags) <- "double"
-    lk <- group_lookup(flags, key)
-    lapply(seq_len(ncol(flags)), function(j) lk[, j] == 1)
+    as.double(tabulate(group$codes, nbins = group$G))
 }
 
