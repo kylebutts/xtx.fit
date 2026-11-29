@@ -10,7 +10,8 @@
 ## sums of [X z] within them (G_1 x (p + 1)) and the crosstabs with the
 ## other FE. Here they are two temporary tables,
 ##
-##   lv(big, n, s_1 .. s_p, s_z)   the sums of w and of w [X z] within levels
+##   lv(big, n, s_1 .. s_p, s_z, j) the sums of w and of w [X z] within levels
+##                                 (j: the column of the level in N1)
 ##   ct(big, idx, n)               the crosstab with the levels of the others
 ##                                 (idx: their index in the reduced system)
 ##
@@ -149,7 +150,8 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
     ## ---- the sums within the levels of the largest FE, and its crosstab ----
     sc <- sprintf("s_%s", cn)
     lv <- tmp("lv")
-    ex("CREATE TEMPORARY TABLE %s AS SELECT %s AS big, %s, SUM(w) AS n, %s FROM %s GROUP BY 1", lv, kb,
+    ## (j: the column of each level in N1, numbered here once)
+    ex("CREATE TEMPORARY TABLE %s AS SELECT %s AS big, %s, SUM(w) AS n, %s, CAST(row_number() OVER () AS INTEGER) AS j FROM %s GROUP BY 1", lv, kb,
        paste(sprintf("ANY_VALUE(%s) AS %s", parts[[ib]], parts[[ib]]), collapse = ", "),
        paste(sprintf("SUM(w * %s) AS %s", cn, sc), collapse = ", "), v)
     pr <- which(upper.tri(diag(px + 1L), diag = TRUE), arr.ind = TRUE)
@@ -172,7 +174,7 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         ct <- tmp("ct")
         ## (r: the entry over the weight of its level of the largest FE,
         ## N1 D1^-1)
-        ex("CREATE TEMPORARY TABLE %s AS SELECT c.big, c.idx, c.n, c.n / l.n AS r FROM (%s) AS c JOIN %s AS l USING (big)", ct,
+        ex("CREATE TEMPORARY TABLE %s AS SELECT c.big, c.idx, c.n, c.n / l.n AS r, l.j FROM (%s) AS c JOIN %s AS l USING (big)", ct,
            paste(vapply(others, function(k) {
                sprintf("SELECT v.%s AS big, l.idx AS idx, SUM(v.w) AS n FROM %s AS v JOIN %s AS l ON v.%s = l.key GROUP BY 1, 2",
                        kb, v, lev[[k]]$table, kn[k])
@@ -203,15 +205,17 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         ## 1) / 2 joined rows, k_i the levels of the others that level i of
         ## the largest FE meets: with random matching, 1e9 rows at 5e7 rows,
         ## for an S with far more entries than N1.)
-        ## (the columns of N1: the levels of the largest FE in any order, d1
-        ## their inverse weights in the same order; every level is in the
-        ## crosstab, its rows having a level of each other FE)
-        nt <- q("SELECT r.j, CAST(c.idx AS INTEGER) AS idx, c.n, r.n AS nb FROM %s AS c JOIN (SELECT big, CAST(row_number() OVER () AS INTEGER) AS j, n FROM %s) AS r USING (big)",
-                ct, lv)
-        d1 <- numeric(G[ib])
-        d1[nt$j] <- 1 / nt$nb
+        ## (the columns of N1: the levels of the largest FE, numbered j in
+        ## lv; every level is in the crosstab, its rows having a level of
+        ## each other FE. d1, their inverse weights: every row of a level
+        ## has one level of the first other FE, so its weight is the column
+        ## sum of that block of N1, with no other read. Reading (j, idx, n)
+        ## without a join or a weight per entry: about 30% less data than
+        ## (j, idx, n, nb) and no window over lv; Arrow was no faster.)
+        nt <- q("SELECT j, CAST(idx AS INTEGER) AS idx, n FROM %s", ct)
         N <- Matrix::sparseMatrix(i = nt$idx, j = nt$j, x = nt$n, dims = c(m, G[ib]), repr = "C")
         rm(nt)
+        d1 <- 1 / Matrix::colSums(N[block == 1L, , drop = FALSE])
         ## the reference levels: one per connected set of levels of each
         ## other FE (levels that a level of the largest FE links: the rows of
         ## N1 of that FE)
