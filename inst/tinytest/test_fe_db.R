@@ -66,12 +66,37 @@ for (fo in list(y ~ x1 + x2 | id + firm, y ~ x1 + x2 | id + firm + yr)) {
         expect_identical(mm$fe_info$formed, cs$formed, info = info)
         expect_identical(a$fe_info$solver, "pcg", info = info)
         expect_identical(a$fe_info$m, mm$fe_info$m, info = info)
-        expect_identical(a$fe_info$nnz_N, mm$fe_info$nnz_N, info = info)
+        ## (the years, an FE with few levels, are not in the crosstab read:
+        ## below)
+        if (length(m$fe_vars) == 2L) expect_identical(a$fe_info$nnz_N, mm$fe_info$nnz_N, info = info)
         expect_equal(coef(a), coef(m), tolerance = 1e-9, info = info)
         expect_equal(se(a), se(m), tolerance = 1e-9, info = info)
         expect_equal(sigma(a), sigma(m), tolerance = 1e-10, info = info)
         for (k in names(m$fixef)) expect_equal(a$fixef[[k]], m$fixef[[k]], tolerance = 1e-7, info = paste(info, k))
     }
+}
+
+## the FE with few levels (the years: 6 levels, 6 x 36 levels of the others
+## at most the 900 ids) are left out of the crosstab read, their part of
+## the reduced system aggregated in the database; with
+## xtx.fe_small_max = 0, every FE is read, as in memory. The same fit;
+## with the years alone besides the ids, no crosstab is read.
+for (fo in list(y ~ x1 + x2 | id + firm + yr, y ~ x1 + x2 | id + yr)) {
+    info <- deparse(fo)
+    mm <- lm_xtx(fo, d, weights = w, vcov = ~firm)
+    op <- options(xtx.fe_small_max = 0)
+    a0 <- lm_xtx(fo, con, table = "d", weights = w, vcov = ~firm)
+    options(op)
+    a1 <- lm_xtx(fo, con, table = "d", weights = w, vcov = ~firm)
+    expect_identical(a0$fe_info$nnz_N, mm$fe_info$nnz_N, info = info)
+    expect_true(a1$fe_info$nnz_N < a0$fe_info$nnz_N, info = info)
+    if (length(mm$fe_vars) == 2L) expect_identical(a1$fe_info$nnz_N, 0L, info = info)
+    expect_identical(a1$fe_info$m, a0$fe_info$m, info = info)
+    expect_identical(a1$fe_info$ncomp, a0$fe_info$ncomp, info = info)
+    expect_equal(coef(a1), coef(a0), tolerance = 1e-10, info = info)
+    expect_equal(vcov(a1), vcov(a0), tolerance = 1e-10, info = info)
+    expect_equal(sigma(a1), sigma(a0), tolerance = 1e-12, info = info)
+    for (k in names(mm$fixef)) expect_equal(a1$fixef[[k]], a0$fixef[[k]], tolerance = 1e-8, info = paste(info, k))
 }
 
 ## singletons are removed in the database, as in memory

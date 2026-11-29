@@ -461,7 +461,10 @@ xf_fe_system <- function(G, nk, crosstab, opts) {
 ## triangle on those levels; N: the crosstab, its rows mapped to those of R
 ## by `map`, -1 for a reference), and how it is solved: the one decision
 ## of the solver, by the rule of the header of this file. Shared by the
-## fits in memory and on remote data (absorb_db.R).
+## fits in memory and on remote data (absorb_db.R), which may have part of
+## N diag(d) N' in A already: then `dA`, the diagonal of A before (the
+## weights of the levels), and `nnz`, the entries of the whole of N, which
+## the rule takes.
 ##
 ## Returns list(R, method, use, info): R formed (a dsCMatrix,
 ## xf_fe_schur()) or not (a "xtx_fe_op"); method "dense", "ichol" or
@@ -477,15 +480,17 @@ xf_fe_system <- function(G, nk, crosstab, opts) {
 ## the largest FE and is set to zero, as the dense factorization does with
 ## a pivot at that level. Entries that are not finite (sums of weights
 ## that overflow) are an error.
-xf_fe_reduced <- function(A, N, map, d, mk, opts) {
+xf_fe_reduced <- function(A, N, map, d, mk, opts, dA = NULL, nnz = length(N@x)) {
     none <- function(use) list(R = xf_csc(0L, integer(0), numeric(0), c(0L, 0L), "dsCMatrix"), method = "none",
                                use = use, info = list(m = 0L, nnz_R = 0L, formed = TRUE))
     if (mk == 0L) return(none(integer(0)))
     ## (one pass over N: the diagonal of R, and P, the operations of
     ## Gustavson's product)
     sc <- .Call(C_xf_fe_scan, A@p, A@i, A@x, N@p, N@i, N@x, map, d)
-    ## (the diagonal of A: the first entry of each column of its lower triangle)
-    dA <- A@x[A@p[seq_len(mk)] + 1L]
+    ## (the diagonal of A: the first entry of each column of its lower
+    ## triangle; or `dA`, the weights of the levels, when A has had part of
+    ## N diag(d) N' subtracted already: absorb_db.R)
+    if (is.null(dA)) dA <- A@x[A@p[seq_len(mk)] + 1L]
     if (!all(is.finite(sc[[1L]])) || !all(is.finite(dA)))
         stop("NA/NaN/Inf in the sums within fixed-effect levels (weights or variables whose sums overflow).", call. = FALSE)
     use <- seq_len(mk)
@@ -501,7 +506,7 @@ xf_fe_reduced <- function(A, N, map, d, mk, opts) {
         sc <- .Call(C_xf_fe_scan, A@p, A@i, A@x, N@p, N@i, N@x, map, d)
     }
     P <- sc[[2L]]
-    nnzN <- max(length(N@x), mk)
+    nnzN <- max(nnz, mk)
     bound <- opts$form_max * nnzN
     ## (form_max = Inf: R always formed, for conjugate gradients)
     dense <- opts$solver == "dense" ||
