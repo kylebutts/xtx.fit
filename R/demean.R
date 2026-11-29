@@ -26,17 +26,20 @@
 ## step, as alternating projections have it), and d is the correction:
 ##
 ##  4. refine: d = K^- r; stop when sqrt(r'd / sum(w)) <= tol times the root
-##     mean square of the column of E (or the column is rounding: the FE
-##     absorb it); otherwise E <- E - F d, r = F'WE (one pass, in place),
-##     and again.
+##     mean square of the column of E; otherwise E <- E - F d, r = F'WE
+##     (one pass, in place), and again. A column is done without a solve
+##     when its sums r are at their rounding (nothing left to measure), or
+##     when it is rounding itself (the FE absorb it).
 ##
 ## A step divides the error by about the accuracy of a solve (1e-12 times
 ## the condition number), down to the rounding of E, not of X: the
 ## corrections are subtracted from E, so the values of the FE are in effect
 ## held to more digits than a double (a column of 1e8 plus noise comes out
-## accurate relative to the noise). One correction is the rule; the solve
-## that would measure the error after it is skipped when the predicted
-## error is far below tol.
+## accurate relative to the noise). At most one correction in practice:
+## two passes over the rows and two solves when the first solve is within
+## tol, three passes and two solves otherwise (after a correction the sums
+## are at their rounding, or the error predicted from the accuracy of the
+## solves is far below tol: no third solve).
 
 #' Demean variables on fixed effects
 #'
@@ -60,9 +63,10 @@
 #'
 #' **Accuracy.** `tol` bounds the error of the result, not the size of the
 #' last step: a column is done when the root mean square of its estimated
-#' error is below `tol` times the root mean square of the demeaned column
-#' (a column that the fixed effects absorb, whose demeaned values are
-#' rounding, is left as it is). The corrections are subtracted from the
+#' error is below `tol` times the root mean square of the demeaned column,
+#' or when its sums within levels are zero up to rounding (a column that
+#' the fixed effects absorb, whose demeaned values are rounding, is left
+#' as it is). The corrections are subtracted from the
 #' demeaned values, so the accuracy is relative to the demeaned column
 #' even when the column is far from zero or its fixed effects are much
 #' larger than what is left. In `fixest::demean()`, `tol` bounds the
@@ -197,9 +201,10 @@ demean_xtx <- function(X, f, weights = NULL, tol = 1e-10, iter = 10L, na.rm = TR
 ## fe_k[codes_k, ]; one level per connected component is the reference, at
 ## zero); info: `passes` over the rows (the sums and each write of E),
 ## `solves`, `error` (per column, the root mean square error of E relative
-## to the root mean square of E: measured by the last solve, or predicted
-## when that solve was skipped; NA with iter = 0), `converged` (NA with
-## iter = 0) and the details of the first solve).
+## to the root mean square of E: measured by the last solve, predicted
+## when that solve was skipped, 0 when the sums of the column are at their
+## rounding; NA with iter = 0), `converged` (NA with iter = 0) and the
+## details of the first solve).
 xf_demean <- function(X, codes, w = NULL, tol = 1e-10, iter = 10L, counts = NULL,
                       opts = xf_fe_control(), nthreads = design_threads()) {
     G <- vapply(codes, function(g) g$G, 1L)
@@ -234,27 +239,40 @@ xf_demean <- function(X, codes, w = NULL, tol = 1e-10, iter = 10L, counts = NULL
     last <- sqrt(pmax(diag(sol$Q), 0) / sw)
     r <- pass(X, fe, 1L)
     E <- r[[1L]]
+    ## Sums at their rounding measure nothing, and conjugate gradients
+    ## must not solve for them (rounding is not in the range of a singular
+    ## system, such as that of FE assigned round robin: the iterations
+    ## would break down). The sum of w e over a level is rounded by about
+    ## eps sum(|w e|) <= eps sqrt(W sum(w e^2)), W the weight of the
+    ## level: the norm of the sums of a column is at its rounding below
+    ## `noise` times the root of its sum of squares.
+    noise <- eps * sqrt(length(codes) * max(vapply(nk, max, 0)))
     steps <- 0L
     solves <- 1L
     rho <- 0
     done <- scale <- err <- NA
     ## (iter = 0: the columns of the first solve, their error not measured)
     while (iter > 0L) {
-        d <- solve(r[[2L]])
+        scale <- sqrt(r[[3L]] / sw)
+        ## (a column that the FE absorb is rounding: nothing to correct)
+        quiet <- sqrt(r[[4L]]) <= noise * sqrt(r[[3L]]) | scale <= 64 * eps * sqrt(ss / sw)
+        if (all(quiet)) {
+            err <- numeric(length(quiet))
+            done <- quiet
+            break
+        }
+        B <- r[[2L]]
+        if (any(quiet)) for (k in seq_along(B)) B[[k]][, quiet] <- 0
+        d <- solve(B)
+        B <- NULL
         solves <- solves + 1L
         err <- sqrt(pmax(diag(d$Q), 0) / sw)
-        scale <- sqrt(r[[3L]] / sw)
-        ## (a column that the FE absorb is rounding: nothing to correct,
-        ## and no error to report)
-        absorbed <- scale <= 64 * eps * sqrt(ss / sw)
-        err[absorbed] <- 0
-        done <- !is.na(err) & (err <= tol * scale | absorbed)
+        done <- quiet | (!is.na(err) & err <= tol * scale)
         ## the relative accuracy of a solve: the error of a solution
         ## relative to its size (`rho`: the largest seen)
         gain <- ifelse(last > 0 & !is.na(err), err / last, Inf)
         rho <- pmax(rho, gain)
-        ## (a correction that did not halve the error: it is at the
-        ## rounding of the passes, tol is out of reach)
+        ## (a correction that did not halve the error: tol is out of reach)
         if (all(done) || steps >= iter || (steps > 0L && all(done | gain > 0.5))) break
         ## E <- E - F d, in place (E is this function's own matrix)
         r <- pass(E, d$A, 2L)

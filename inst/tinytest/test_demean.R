@@ -145,6 +145,23 @@ expect_true(rel(r1$x) < rel(r0$x))
 back <- r1$x + r1$fe[[1]][id, ] + r1$fe[[2]][g, ]
 expect_true(max(abs(back - Xl)) < 1e-8)
 
+# FE assigned round robin: a system singular beyond the references of the
+# pairwise graphs. Sums at their rounding are not solved for (conjugate
+# gradients would break down on them): a tight tol is reached, in at most
+# one correction.
+rr <- list(rep(seq_len(300), each = 10), rep_len(seq_len(40), 3000), rep(seq_len(10), 300))
+Xr <- cbind(rnorm(3000), rnorm(300)[rr[[1]]] + rnorm(40)[rr[[2]]] + rnorm(3000))
+cr <- lapply(rr, function(v) key_codes(data.frame(v = v))$codes)
+Rr <- exact(Xr, rr)
+for (solver in c("dense", "pcg")) {
+    op <- options(xtx.fe_solver = solver)
+    rs <- nf$xf_demean(Xr, cr, tol = 1e-14)
+    options(op)
+    expect_true(rs$info$converged, info = solver)
+    expect_true(rs$info$passes <= 3L, info = solver)
+    expect_true(close_to(rs$x, Rr, 1e-12), info = solver)
+}
+
 # Threads: the columns are independent, the results those of one thread -------
 cd <- lapply(f, function(v) key_codes(data.frame(v = v))$codes)
 expect_identical(nf$xf_demean(X, cd, w, nthreads = -3L)$x, nf$xf_demean(X, cd, w, nthreads = 1L)$x)

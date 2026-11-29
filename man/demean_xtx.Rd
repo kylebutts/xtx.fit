@@ -68,9 +68,10 @@ where alternating projections can take hundreds of iterations.
 
 \strong{Accuracy.} \code{tol} bounds the error of the result, not the size of the
 last step: a column is done when the root mean square of its estimated
-error is below \code{tol} times the root mean square of the demeaned column
-(a column that the fixed effects absorb, whose demeaned values are
-rounding, is left as it is). The corrections are subtracted from the
+error is below \code{tol} times the root mean square of the demeaned column,
+or when its sums within levels are zero up to rounding (a column that
+the fixed effects absorb, whose demeaned values are rounding, is left
+as it is). The corrections are subtracted from the
 demeaned values, so the accuracy is relative to the demeaned column
 even when the column is far from zero or its fixed effects are much
 larger than what is left. In \code{fixest::demean()}, \code{tol} bounds the

@@ -252,7 +252,8 @@ SEXP xf_binomial_ll(SEXP m_, SEXP y_, SEXP w_, SEXP mu_)
    and in the same pass the sums of w E within the levels of each grouping
    (Be_k = F_k'WE, G_k x p) and the sums of w E^2 of the columns.  write: 0
    only the sums (E is not kept), 1 E is a new matrix (with the column
-   names of X), 2 E replaces X (in place: the caller owns X).  list(E or NULL, Be, sums of squares).
+   names of X), 2 E replaces X (in place: the caller owns X).  list(E or
+   NULL, Be, sums of w E^2, sums of Be^2 over the levels of all groupings).
 
    Column by column (each column has its own sums: the columns run on
    several threads without sharing any, with the results of one thread),
@@ -273,7 +274,7 @@ SEXP xf_demean_pass(SEXP X_, SEXP fe_, SEXP w_, SEXP codes_, SEXP G_, SEXP write
     const int *G = INTEGER_RO(G_);
     const double *w = isNull(w_) ? NULL : REAL_RO(w_);
     const double *X = REAL_RO(X_);
-    SEXP out = PROTECT(allocVector(VECSXP, 3));
+    SEXP out = PROTECT(allocVector(VECSXP, 4));
     double *E = NULL;
     if (write == 1) {
 	SEXP E_ = SET_VECTOR_ELT(out, 0, allocMatrix(REALSXP, n, p));
@@ -290,6 +291,7 @@ SEXP xf_demean_pass(SEXP X_, SEXP fe_, SEXP w_, SEXP codes_, SEXP G_, SEXP write
     if (write == 2) E = REAL(SET_VECTOR_ELT(out, 0, X_));
     SEXP Be_ = SET_VECTOR_ELT(out, 1, allocVector(VECSXP, K));
     double *ss = REAL(SET_VECTOR_ELT(out, 2, allocVector(REALSXP, p)));
+    double *sb = REAL(SET_VECTOR_ELT(out, 3, allocVector(REALSXP, p)));
     int nk = K > 0 ? K : 1;
     const int **codes = (const int **) R_alloc(nk, sizeof(int *));
     const double **fe = (const double **) R_alloc(nk, sizeof(double *));
@@ -346,6 +348,12 @@ SEXP xf_demean_pass(SEXP X_, SEXP fe_, SEXP w_, SEXP codes_, SEXP G_, SEXP write
 	    }
 	}
 	ss[j] = s;
+	double t = 0.0;
+	for (int k = 0; k < K; k++) {
+	    const double *b = Be[k] + (R_xlen_t) j * G[k];
+	    for (int g = 0; g < G[k]; g++) t += b[g] * b[g];
+	}
+	sb[j] = t;
     }
     UNPROTECT(1);
     return out;
