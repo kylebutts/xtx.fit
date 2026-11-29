@@ -67,6 +67,107 @@ SEXP xf_fe_components(SEXP i_, SEXP j_, SEXP x_, SEXP Ga_, SEXP Gb_)
     return out;
 }
 
+/* The compressed columns (p, i, x; 0-based rows in order within columns)
+   of the nrow x ncol sparse matrix with entries (i[e], j[e]) = x[e] (1-based,
+   at most one per cell, in any order): a counting sort by column, then the
+   rows of each column sorted (insertion sort: the columns of a crosstab
+   are short).  Its only memory is the result, so that a crosstab read from
+   a database as columns is held once more, not three or four times as
+   Matrix::sparseMatrix() holds it while it sorts.  Also the sums of the
+   entries of each column over the rows lo..hi (1-based, inclusive). */
+SEXP xf_csc_build(SEXP i_, SEXP j_, SEXP x_, SEXP nrow_, SEXP ncol_, SEXP lo_, SEXP hi_)
+{
+    R_xlen_t ne = XLENGTH(i_);
+    if (ne > INT_MAX) error("internal error: too many entries for a sparse matrix");
+    int nr = asInteger(nrow_), nc = asInteger(ncol_), lo = asInteger(lo_), hi = asInteger(hi_);
+    const int *ii = INTEGER_RO(i_), *jj = INTEGER_RO(j_);
+    const double *xx = REAL_RO(x_);
+    SEXP p_ = PROTECT(allocVector(INTSXP, (R_xlen_t) nc + 1));
+    SEXP oi_ = PROTECT(allocVector(INTSXP, ne));
+    SEXP ox_ = PROTECT(allocVector(REALSXP, ne));
+    SEXP cs_ = PROTECT(allocVector(REALSXP, nc));
+    int *p = INTEGER(p_), *oi = INTEGER(oi_);
+    double *ox = REAL(ox_), *cs = REAL(cs_);
+    memset(p, 0, ((size_t) nc + 1) * sizeof(int));
+    for (int c = 0; c < nc; c++) cs[c] = 0.0;
+    for (R_xlen_t e = 0; e < ne; e++) {
+	int c = jj[e], r = ii[e];
+	if (c < 1 || c > nc || r < 1 || r > nr) error("internal error: an entry outside the matrix");
+	p[c]++;
+    }
+    for (int c = 0; c < nc; c++) p[c + 1] += p[c];
+    /* (next free position of each column: p shifted, restored after) */
+    int *pos = (int *) R_alloc((size_t) nc, sizeof(int));
+    for (int c = 0; c < nc; c++) pos[c] = p[c];
+    for (R_xlen_t e = 0; e < ne; e++) {
+	int c = jj[e] - 1, q = pos[c]++;
+	oi[q] = ii[e] - 1;
+	ox[q] = xx[e];
+    }
+    for (int c = 0; c < nc; c++) {
+	for (int q = p[c] + 1; q < p[c + 1]; q++) {
+	    int r = oi[q];
+	    double v = ox[q];
+	    int t = q - 1;
+	    while (t >= p[c] && oi[t] > r) {
+		oi[t + 1] = oi[t];
+		ox[t + 1] = ox[t];
+		t--;
+	    }
+	    oi[t + 1] = r;
+	    ox[t + 1] = v;
+	}
+	/* the column sums in the order of the rows, as colSums() adds them */
+	{
+	    double s = 0.0;
+	    for (int q = p[c]; q < p[c + 1]; q++) if (oi[q] + 1 >= lo && oi[q] + 1 <= hi) s += ox[q];
+	    cs[c] = s;
+	}
+    }
+    SEXP out = PROTECT(allocVector(VECSXP, 4));
+    SET_VECTOR_ELT(out, 0, p_);
+    SET_VECTOR_ELT(out, 1, oi_);
+    SET_VECTOR_ELT(out, 2, ox_);
+    SET_VECTOR_ELT(out, 3, cs_);
+    UNPROTECT(5);
+    return out;
+}
+
+/* Components of the levels of the rows lo..hi (1-based) of a sparse matrix
+   in compressed columns (p, i, x), in the bipartite graph of its columns
+   and those rows (see xf_fe_components(): the same numbering), without a
+   copy of the rows. */
+SEXP xf_fe_components_rows(SEXP p_, SEXP i_, SEXP x_, SEXP lo_, SEXP hi_)
+{
+    int G = length(p_) - 1, lo = asInteger(lo_) - 1, hi = asInteger(hi_) - 1;
+    const int *p = INTEGER_RO(p_), *ri = INTEGER_RO(i_);
+    const double *xx = REAL_RO(x_);
+    int Gb = hi - lo + 1;
+    if (Gb < 0) Gb = 0;
+    int N = G + Gb;
+    int *parent = (int *) R_alloc((size_t) N + 1, sizeof(int));
+    for (int v = 0; v < N; v++) parent[v] = v;
+    for (int c = 0; c < G; c++) {
+	for (int q = p[c]; q < p[c + 1]; q++) {
+	    int r = ri[q];
+	    if (r < lo || r > hi || xx[q] == 0) continue;
+	    int ra = uf_find(parent, c), rb = uf_find(parent, G + r - lo);
+	    if (ra != rb) parent[ra] = rb;
+	}
+    }
+    int *label = (int *) R_alloc((size_t) N + 1, sizeof(int));
+    for (int v = 0; v < N; v++) label[v] = 0;
+    SEXP out = PROTECT(allocVector(INTSXP, Gb));
+    int *o = INTEGER(out), nc = 0;
+    for (int v = 0; v < Gb; v++) {
+	int r = uf_find(parent, G + v);
+	if (!label[r]) label[r] = ++nc;
+	o[v] = label[r];
+    }
+    UNPROTECT(1);
+    return out;
+}
+
 /* ------------------------------------------------------------------------
    Preconditioned conjugate gradients for the reduced fixed-effect system.
 

@@ -12,8 +12,9 @@
 ##
 ##   lv(big, n, s_1 .. s_p, s_z, j) the sums of w and of w [X z] within levels
 ##                                 (j: the column of the level in N1)
-##   ct(big, idx, n)               the crosstab with the levels of the others
-##                                 (idx: their index in the reduced system)
+##   ct(j, idx, n)                 the crosstab with the levels of the others
+##                                 (j: its level of the largest FE; idx: that
+##                                 of the others, in the reduced system)
 ##
 ## and every quantity the largest FE contributes is an aggregate of them:
 ##
@@ -172,16 +173,17 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
     keep <- integer(0)
     if (m > 0L) {
         ct <- tmp("ct")
-        ## (r: the entry over the weight of its level of the largest FE,
-        ## N1 D1^-1)
-        ex("CREATE TEMPORARY TABLE %s AS SELECT c.big, c.idx, c.n, c.n / l.n AS r, l.j FROM (%s) AS c JOIN %s AS l USING (big)", ct,
+        ## (the levels of the largest FE by their column j of N1, not their
+        ## key: (j, idx, n), 16 bytes an entry, whatever the key)
+        ex("CREATE TEMPORARY TABLE %s AS SELECT l.j, CAST(c.idx AS INTEGER) AS idx, c.n FROM (%s) AS c JOIN %s AS l USING (big)", ct,
            paste(vapply(others, function(k) {
                sprintf("SELECT v.%s AS big, l.idx AS idx, SUM(v.w) AS n FROM %s AS v JOIN %s AS l ON v.%s = l.key GROUP BY 1, 2",
                        kb, v, lev[[k]]$table, kn[k])
            }, ""), collapse = " UNION ALL "), lv)
         ## P1 = N1' D1^-1 B1
-        p1 <- q("SELECT c.idx, %s FROM %s AS c JOIN %s AS l USING (big) GROUP BY 1",
-                paste(sprintf("SUM(c.r * l.%s)", sc), collapse = ", "), ct, lv)
+        ## (c.n / l.n: N1 D1^-1)
+        p1 <- q("SELECT c.idx, %s FROM %s AS c JOIN %s AS l USING (j) GROUP BY 1",
+                paste(sprintf("SUM((c.n / l.n) * l.%s)", sc), collapse = ", "), ct, lv)
         P1 <- matrix(0, m, px + 1L)
         P1[p1$idx, ] <- as.matrix(p1[-1L])
         ## B_r - P1
@@ -212,17 +214,24 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         ## sum of that block of N1, with no other read. Reading (j, idx, n)
         ## without a join or a weight per entry: about 30% less data than
         ## (j, idx, n, nb) and no window over lv; Arrow was no faster.)
-        nt <- q("SELECT j, CAST(idx AS INTEGER) AS idx, n FROM %s", ct)
-        N <- Matrix::sparseMatrix(i = nt$idx, j = nt$j, x = nt$n, dims = c(m, G[ib]), repr = "C")
+        ## (its compressed columns built from the columns read, which are
+        ## then dropped: N1 is held at most twice, by the columns read and
+        ## by N, and its blocks are not copied: xf_csc_build() in
+        ## src/fe_solver.c)
+        nt <- q("SELECT j, idx, n FROM %s", ct)
+        b <- .Call(C_xf_csc_build, nt$idx, nt$j, as.double(nt$n), m, G[ib], 1L, G[others[1L]])
         rm(nt)
-        d1 <- 1 / Matrix::colSums(N[block == 1L, , drop = FALSE])
+        N <- xf_csc(b[[1L]], b[[2L]], b[[3L]], c(m, G[ib]))
+        d1 <- 1 / b[[4L]]
+        rm(b)
         ## the reference levels: one per connected set of levels of each
         ## other FE (levels that a level of the largest FE links: the rows of
         ## N1 of that FE)
         ref <- integer(0)
         ncomp <- integer(length(others))
+        bo <- c(0L, cumsum(G[others]))
         for (u in seq_along(others)) {
-            comp <- xf_fe_components(N[block == u, , drop = FALSE])
+            comp <- .Call(C_xf_fe_components_rows, N@p, N@i, N@x, bo[u] + 1L, bo[u + 1L])
             ncomp[u] <- max(comp)
             ref <- c(ref, which(block == u)[!duplicated(comp)])
         }
@@ -286,7 +295,7 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         rs <- sc[resp]
         if (m > 0L) {
             DBI::dbWriteTable(con, fo, data.frame(idx = seq_len(m), val = fe), temporary = TRUE, overwrite = TRUE)
-            ex("CREATE OR REPLACE TEMPORARY TABLE %s AS SELECT l.big AS key, (l.%s - (%s) - COALESCE(t.v, 0)) / l.n AS val FROM %s AS l LEFT JOIN (SELECT c.big, SUM(c.n * f.val) AS v FROM %s AS c JOIN %s AS f USING (idx) GROUP BY 1) AS t USING (big)",
+            ex("CREATE OR REPLACE TEMPORARY TABLE %s AS SELECT l.big AS key, (l.%s - (%s) - COALESCE(t.v, 0)) / l.n AS val FROM %s AS l LEFT JOIN (SELECT c.j, SUM(c.n * f.val) AS v FROM %s AS c JOIN %s AS f USING (idx) GROUP BY 1) AS t USING (j)",
                fe1, rs, lin(b, "l.s_"), lv, ct, fo)
         } else {
             ex("CREATE OR REPLACE TEMPORARY TABLE %s AS SELECT l.big AS key, (l.%s - (%s)) / l.n AS val FROM %s AS l", fe1, rs,
@@ -355,7 +364,7 @@ xf_absorb_db <- function(x, z, w, keys, opts, xcols = xf_xcols(x)) {
         gn <- sprintf("g%d", xi)
         if (m > 0L) {
             DBI::dbWriteTable(con, zx, stats::setNames(data.frame(seq_len(m), Z[, xi, drop = FALSE]), c("idx", gn)), temporary = TRUE)
-            ex("CREATE TEMPORARY TABLE %s AS SELECT l.big, %s FROM %s AS l LEFT JOIN (SELECT c.big, %s FROM %s AS c JOIN %s AS f USING (idx) GROUP BY 1) AS t USING (big)",
+            ex("CREATE TEMPORARY TABLE %s AS SELECT l.big, %s FROM %s AS l LEFT JOIN (SELECT c.j, %s FROM %s AS c JOIN %s AS f USING (idx) GROUP BY 1) AS t USING (j)",
                gam, paste(sprintf("(l.s_%s - COALESCE(t.%s, 0)) / l.n AS %s", xn, gn, gn), collapse = ", "), lv,
                paste(sprintf("SUM(c.n * f.%s) AS %s", gn, gn), collapse = ", "), ct, zx)
         } else {
