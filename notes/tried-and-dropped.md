@@ -66,7 +66,8 @@ singular: groups assigned in turn are collinear with the year effects
 ((10i + t) mod 435 has period 5). Per-column CG grinds through about 820
 iterations without ever seeing a direction below `null_tol` (Ritz values
 1e-7 to 1e-8). Detecting such collinearities upstream would likely help
-more than any change to CG.
+more than any change to CG. (Followed up, and wrong: see the next section.
+The singularity is real but is not what slows CG.)
 
 ## Warm starts and adaptive tolerances in GLM iterations (2026-11-29)
 
@@ -92,3 +93,46 @@ and scripts in `spike/` of the worktree
 `worktree-agent-a66c82f9bd5a05795`); the agent was stopped before its final
 report and correctness check. Might matter only where the solve dominates
 (large, poorly connected systems without IC(0)).
+
+## Detecting the extra rank deficiency of round robin up front (2026-11-29)
+
+**Idea.** The round-robin reduced system (group = (10 i + t) mod G) is
+singular beyond the component references when gcd(10, G) > 1: rank
+deficiency 4 at n = 1e5 (G = 435), 1 at n = 1e6 (G = 4348), none at n = 1e4
+(G = 43). Find the null space up front (Ritz harvesting, a structural check,
+or a rank-revealing factorization) and project it out, so that Jacobi PCG
+stops grinding (~820 iterations at 1e6).
+
+**Result.** Not implemented: the null space is not what slows CG. Dense R
+from the dummies, eigenvalues of D^-1/2 R D^-1/2, CG in R with Jacobi on a
+consistent right-hand side, stopping rule of xf_fe_pcg():
+
+| n    | G    | null dim | smallest nonzero eigenvalues | CG | CG, null space projected out |
+|------|------|----------|------------------------------|----|------------------------------|
+| 1e4  | 43   | 0        | 2e-2, 0.11                   | 16 | -                            |
+| 1e5  | 435  | 4        | 5.0e-4, 1.5e-3, 3.2e-3       | 100 | 102                         |
+| 1e6  | 4348 | 1        | 5.8e-6, 1.9e-5, 4.3e-5       | 811 | 830                         |
+
+A null component of 1e-14 ||b|| added to the right-hand side: 99 and 812
+iterations, unchanged. The package's own fits match (Jacobi forced: 16, 100,
+813 iterations; zero deflations, rightly: the null directions never enter
+the Krylov space). The iterations grow like G, whatever the null dimension:
+each individual meets ten consecutive groups, so the group block of R is
+the Laplacian of a ring with bandwidth 10, whose smallest eigenvalue falls
+like 1 / G^2. IC(0) is exact enough on such banded graphs (8 to 9
+iterations), and the auto rule already picks it on these systems; the
+dense path (n = 1e5) already reports rank 439 = 443 - 4.
+
+Deflating the smallest nonzero eigenvectors, computed exactly (the upper
+bound on what harvesting Ritz vectors from the first column could give
+the other columns): k = 4, 8, 16, 32 vectors took 80, 58, 37, 20
+iterations at 1e5 and 570, 383, 230, 133 at 1e6. The small end of the
+spectrum is a continuum, not a few outliers: no small k pays.
+
+**What up-front detection would still buy:** the exact rank (fe_dof_exact,
+NA today for PCG with three FE) and a unique normalization of the FE values
+where they are not identified. Coefficients and vcov are already right
+(1.5e-14 from feols). Not worth a factorization or a design-specific check
+on its own.
+
+**Scripts.** `/tmp/xtxsing/scripts/eig.R` and `probe.R` (not kept).
