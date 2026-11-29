@@ -212,10 +212,13 @@ xf_xcols <- function(x, fe = TRUE) {
     setdiff(seq_len(ncol(x)), which(colnames(x) == "(Intercept)"))
 }
 
-## Component of each level of b in the bipartite graph of t(N_ab).
+## Component of each level of b in the bipartite graph of t(N_ab), whose
+## edges are its nonzero entries (an entry of exactly zero, from rows of
+## zero weight only, couples nothing: see xf_fe_components() in
+## src/fe_solver.c).
 xf_fe_components <- function(Nt) {
     i <- rep.int(seq_len(ncol(Nt)) - 1L, diff(Nt@p))
-    .Call(C_xf_fe_components, i, Nt@i, ncol(Nt), nrow(Nt))
+    .Call(C_xf_fe_components, i, Nt@i, as.double(Nt@x), ncol(Nt), nrow(Nt))
 }
 
 ## Conjugate gradients for R Z = B, preconditioned by IC(0) of the block
@@ -387,6 +390,20 @@ xf_fe_system <- function(G, nk, crosstab, opts) {
     nfe <- length(G)
     o <- order(G, decreasing = TRUE)
     sys <- list(nfe = nfe, f1 = o[1L], D1 = nk[[o[1L]]], rest = o[-1L], opts = opts)
+    ## The levels of the largest FE whose weight is zero (demean_xtx(); the
+    ## fits drop rows of zero weight before coding the FE, so they have
+    ## none). Such a level has a zero row and column in K (its crosstab
+    ## entries are sums of zero weights): its value does not enter the
+    ## normal equations, and any value solves them. It is set to 0: of all
+    ## the solutions, which differ only in that value, the one of minimum
+    ## norm. That is 1/D1 taken as 0 for the level wherever the solver
+    ## divides by D1: the level drops out of the elimination of the largest
+    ## FE (its column of N_1 is zero anyway), and its value is 0 where it
+    ## would be 0 / 0 (xf_fe_apply()). A zero-weight level of another FE is
+    ## an isolated vertex of the graphs of the references, hence a reference
+    ## itself, set to 0 too (xf_fe_components()); no threshold is involved,
+    ## the weights being exactly zero.
+    sys$z1 <- which(sys$D1 == 0)
     if (nfe == 1L) return(sys)
     rest <- sys$rest
     sys$Gr <- G[rest]
@@ -426,7 +443,9 @@ xf_fe_system <- function(G, nk, crosstab, opts) {
     A <- xf_csc(c(0L, cumsum(tabulate(map[jj[kept]] + 1L, mk))), map[ii[kept]], as.double(xx[kept]), c(mk, mk))
     ## N_1' (rows: the levels of the other FE), its rows mapped to those of R
     N <- xf_csc_of(sys$Ntr)
-    rs <- xf_fe_reduced(A, N, map, 1 / sys$D1, mk, opts)
+    d1 <- 1 / sys$D1
+    d1[sys$z1] <- 0
+    rs <- xf_fe_reduced(A, N, map, d1, mk, opts)
     sys$R <- rs$R
     sys$method <- rs$method
     ## (less the levels at rounding level)
@@ -538,6 +557,8 @@ xf_csc_of <- function(M) {
 xf_fe_apply <- function(sys, B, bmin = NULL) {
     f1 <- sys$f1
     A1p <- B[[f1]] / sys$D1
+    ## (levels of zero weight: 0, not 0 / 0; see xf_fe_system())
+    if (length(sys$z1)) A1p[sys$z1, ] <- 0
     Q <- crossprod(B[[f1]], A1p)
     A <- vector("list", sys$nfe)
     if (sys$nfe == 1L) {
@@ -555,6 +576,7 @@ xf_fe_apply <- function(sys, B, bmin = NULL) {
     sol$z <- NULL
     Q <- Q + crossprod(Brr, Z)
     A[[f1]] <- (B[[f1]] - as.matrix(Matrix::crossprod(sys$Ntr, Z))) / sys$D1
+    if (length(sys$z1)) A[[f1]][sys$z1, ] <- 0
     for (r in seq_along(rest)) A[[rest[r]]] <- Z[sys$off[r] + seq_len(sys$Gr[r]), , drop = FALSE]
     info <- c(sol, sys$info)
     ## (factored densely: m, the rank of the reduced system)

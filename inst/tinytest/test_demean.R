@@ -106,14 +106,6 @@ rn <- demean_xtx(Xn, fn, weights = wn, details = TRUE)
 expect_identical(rn$removed, c(5L, 9L, 12L, 20L))
 expect_identical(rn$x, En)
 expect_identical(demean_xtx(Xn, fn, weights = wn, na.rm = FALSE, details = TRUE)$x, Ef)
-# the rows of a level whose weights are all zero: its FE is not defined, the
-# rows are removed as missing
-wl <- replace(w, f$id == 7, 0)
-okl <- which(f$id != 7)
-rl <- demean_xtx(X, f, weights = wl, details = TRUE)
-expect_identical(rl$removed, which(f$id == 7))
-expect_true(close_to(rl$x, exact(X[okl, ], f[okl, ], w[okl])))
-expect_true(all(is.na(demean_xtx(X, f, weights = wl, na.rm = FALSE)[-okl, ])))
 expect_error(demean_xtx(X, fn[rep(NA_integer_, n), ]), "0 \\(non-NA\\) cases")
 
 # Arguments --------------------------------------------------------------------
@@ -291,10 +283,6 @@ expect_error(dc(X, bad), "1..G")
 expect_error(dc(X, ci, counts = lapply(cnt, `[`, -1L)), "length of `counts`")
 expect_error(dc(X, ci, counts = lapply(cnt, function(v) v + 1L)), "sum to the number of rows")
 expect_error(dc(X, ci, counts = cnt[1]), "one per fixed effect")
-gap <- ci
-gap[[1]][gap[[1]] == 2L] <- 1L
-expect_error(dc(X, gap), "has no row")
-expect_error(dc(X, ci, weights = ifelse(ci[[1]] == 2L, 0, w)), "zero weight")
 expect_error(dc(X, ci, weights = -w), "non-negative")
 expect_error(dc(X, ci, weights = replace(w, 1, NA)), "non-negative")
 expect_error(dc(X, ci, weights = w[-1]), "non-negative")
@@ -402,3 +390,110 @@ if (requireNamespace("fixest", quietly = TRUE)) {
 S0 <- X - demean_xtx(X, f, weights = w)
 w2 <- w * exp(rnorm(n, 0, 0.1))
 expect_true(close_to(demean_xtx(X - S0, f, weights = w2), demean_xtx(X, f, weights = w2)))
+
+# Levels without weight: kept, their FE 0, both modes ---------------------------
+# A level whose weights are all zero does not enter the normal equations: its
+# FE is 0, its rows are their values less the FE of their other levels, and
+# the other rows are those of the fit on the rows of positive weight. fixest
+# sets such a level to 0 too; with two or more FE the other FE, hence the
+# rows of the level, depend on the normalization, which differs: those rows
+# differ from fixest's by a constant (the difference of the normalizations
+# of the FE of the level, on a connected design), and the differences of the
+# FE within a FE agree.
+# (fixest's values of the FE: cpp_demean(), one column at a time, the FE in
+# the order given)
+fx_fe <- function(x, codes, w) {
+    G <- vapply(codes, max, 1L)
+    tab <- lapply(codes, tabulate)
+    r <- fixest:::cpp_demean(list(x), 0, w, iterMax = 100000L, diffMax = 1e-14, r_nb_id_Q = G,
+                             fe_id_list = codes, table_id_I = unlist(tab), slope_flag_Q = integer(length(G)),
+                             slope_vars_list = list(0), r_init = 0, nthreads = 1L, algo_extraProj = 0L,
+                             algo_iter_warmup = 15L, algo_iter_projAfterAcc = 40L, algo_iter_grandAcc = 4L,
+                             save_fixef = TRUE)
+    list(E = r$y_demean[[1L]], fe = split(r$fixef_coef, rep(seq_along(G), G)))
+}
+has_fx <- requireNamespace("fixest", quietly = TRUE) && exists("cpp_demean", asNamespace("fixest"))
+# (FE sizes: id 60, g 15, yr 8; the largest is id)
+zl <- list(id = 7L, yr = 2L, g = 4L)
+for (solver in c("dense", "pcg")) for (k in 1:3) for (j in seq_len(k)) {
+    op <- options(xtx.fe_solver = solver)
+    lab <- paste(solver, k, j)
+    fk <- f[seq_len(k)]
+    ck <- ci[seq_len(k)]
+    z <- f[[j]] == zl[[j]]
+    wz <- replace(w, z, 0)
+    cz <- ci[[j]][which(z)[1L]]
+    r <- dc(X, ck, weights = wz, fixef = TRUE, tol = 1e-13)
+    expect_true(isTRUE(r$converged), info = lab)
+    # the FE of the level: 0 for every column; the rows: X less the FE
+    expect_identical(unname(r$fixef[[j]][cz, ]), numeric(ncol(X)), info = lab)
+    expect_true(fe_ok(r, X, ck), info = lab)
+    if (k == 1L) expect_identical(r$x[z, ], X[z, ], info = lab)
+    # the other rows: the fit on the rows of positive weight
+    expect_true(close_to(r$x[!z, ], exact(X[!z, ], fk[!z, , drop = FALSE], w[!z])), info = lab)
+    # without coding: the same, no row removed, the level named
+    rn <- demean_xtx(X, fk, weights = wz, fixef = TRUE, details = TRUE, tol = 1e-13)
+    expect_identical(rn$removed, integer(0), info = lab)
+    expect_equal(rn$x, r$x, tolerance = 1e-12, info = lab)
+    expect_identical(unname(rn$fixef[[j]][as.character(zl[[j]]), ]), numeric(ncol(X)), info = lab)
+    expect_identical(demean_xtx(X, fk, weights = wz, na.rm = FALSE, tol = 1e-13), rn$x, info = lab)
+    options(op)
+    if (!has_fx) next
+    # fixest::demean(): every row, the rows of the level up to a constant
+    Fx <- unname(fixest::demean(X, fk, weights = wz, tol = 1e-13, iter = 100000L, nthreads = 1))
+    expect_true(close_to(r$x[!z, ], Fx[!z, ], 1e-9), info = lab)
+    dz <- r$x[z, , drop = FALSE] - Fx[z, , drop = FALSE]
+    expect_true(max(abs(sweep(dz, 2L, dz[1L, ]))) < 1e-8, info = lab)
+    if (k == 1L) expect_true(max(abs(dz)) < 1e-8, info = lab)
+    # fixest's FE: the level at 0; the differences within each FE agree on
+    # the levels of positive weight; the rows of the level are fixest's
+    # plus the shift of the FE of the level
+    for (p in seq_len(ncol(X))) {
+        fx <- fx_fe(X[, p], ck, wz)
+        expect_true(close_to(r$x[!z, p], fx$E[!z], 1e-9), info = lab)
+        expect_identical(fx$fe[[j]][cz], 0, info = lab)
+        for (l in seq_len(k)) {
+            pos <- if (l == j) -cz else seq_along(fx$fe[[l]])
+            dl <- r$fixef[[l]][pos, p] - fx$fe[[l]][pos]
+            expect_true(max(abs(dl - dl[1L])) < 1e-8, info = paste(lab, p, l))
+            if (l == j) expect_true(max(abs(r$x[z, p] - fx$E[z] - dl[1L])) < 1e-8, info = paste(lab, p))
+        }
+    }
+}
+# a level without weight that alone linked two sets of levels of another FE:
+# the components are those of the rows of positive weight (b: two, levels 1
+# and 4 its references), for both solvers
+set.seed(7)
+nz <- 200L
+ga <- c(sample(3, 90, TRUE), 3L + sample(3, 90, TRUE), rep(7L, 20))
+gb <- c(sample(3, 90, TRUE), 3L + sample(3, 90, TRUE), rep(c(3L, 4L), 10))
+Xz <- cbind(u = rnorm(nz), v = rnorm(nz, 3))
+wzz <- c(runif(180, 0.5, 2), numeric(20))
+pz <- wzz > 0
+for (solver in c("dense", "pcg")) {
+    op <- options(xtx.fe_solver = solver)
+    rz <- dc(Xz, list(a = ga, b = gb), weights = wzz, fixef = TRUE)
+    options(op)
+    expect_true(close_to(rz$x[pz, ], exact(Xz[pz, ], list(ga[pz], gb[pz]), wzz[pz])), info = solver)
+    expect_identical(unname(rz$fixef$a[7, ]), c(0, 0), info = solver)
+    expect_identical(unname(rz$fixef$b[c(1, 4), ]), matrix(0, 2, 2), info = solver)
+    expect_true(fe_ok(rz, Xz, list(ga, gb)), info = solver)
+}
+# coded levels without a row (a code not used, or a count of zero): FE 0
+gap <- ci
+gap[[1]][gap[[1]] == 2L] <- 1L
+rg <- dc(X, gap, fixef = TRUE)
+expect_identical(unname(rg$fixef$id[2, ]), numeric(ncol(X)))
+expect_true(close_to(rg$x, exact(X, gap)))
+expect_true(fe_ok(rg, X, gap))
+c9 <- cnt
+c9$yr <- c(cnt$yr, 0L)
+r9 <- dc(X, ci, counts = c9, fixef = TRUE)
+expect_identical(dim(r9$fixef$yr), c(9L, ncol(X)))
+expect_identical(unname(r9$fixef$yr[9, ]), numeric(ncol(X)))
+expect_true(close_to(r9$x, exact(X, f)))
+# every weight zero: X as it is, every FE 0, no error measured
+ra0 <- demean_xtx(X, f, weights = 0 * w, fixef = TRUE, details = TRUE)
+expect_identical(ra0$x, X)
+expect_true(all(vapply(ra0$fixef, function(A) all(A == 0), NA)))
+expect_identical(unname(ra0$error), numeric(ncol(X)))

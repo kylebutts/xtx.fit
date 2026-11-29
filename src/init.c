@@ -4,7 +4,7 @@
 #include "xf.h"
 
 static const R_CallMethodDef CallEntries[] = {
-    {"xf_fe_components", (DL_FUNC) &xf_fe_components, 4},
+    {"xf_fe_components", (DL_FUNC) &xf_fe_components, 5},
     {"xf_fe_ichol", (DL_FUNC) &xf_fe_ichol, 5},
     {"xf_fe_pcg", (DL_FUNC) &xf_fe_pcg, 19},
     {"xf_fe_scan", (DL_FUNC) &xf_fe_scan, 8},

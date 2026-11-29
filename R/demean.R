@@ -132,13 +132,25 @@
 #' or infinite weight are removed (`na.rm = TRUE`) or returned as rows of
 #' `NA` (`na.rm = FALSE`). Rows with a zero weight are kept, as in `fixest`:
 #' their demeaned values are their values less the fixed effects estimated
-#' on the other rows. Rows of a level whose weights are all zero (its
-#' fixed effect is not defined) are removed as missing. With `coded =
-#' TRUE` the caller guarantees complete rows: `X` and `weights` must not
-#' hold missing or infinite values (an error when the sums of squares of
-#' `X` are not finite, without saying which rows), no row is removed, rows
-#' with a zero weight are kept, and every level `1..G_k` of every fixed
-#' effect must have a row with a positive weight (an error otherwise).
+#' on the other rows. With `coded = TRUE` the caller guarantees complete
+#' rows: `X` and `weights` must not hold missing or infinite values (an
+#' error when the sums of squares of `X` are not finite, without saying
+#' which rows), no row is removed, and rows with a zero weight are kept.
+#'
+#' **Levels without weight.** In both modes, a level of a fixed effect
+#' whose weights are all zero (or, with `coded = TRUE`, a level `1..G_k`
+#' without a row) is kept, as in `fixest` (whose `feglm()` can give such
+#' levels to `demean()`). Its fixed effect is not defined: it does not
+#' enter the weighted normal equations, which any value solves. It is set
+#' to 0, as `fixest` sets it, and the demeaned values of its rows are their
+#' values less the fixed effects of their other levels (with one fixed
+#' effect, their values). With two or more fixed effects, those other
+#' fixed effects are known only up to the normalization (see *The values
+#' of the fixed effects*), and so are the demeaned values of these rows:
+#' they differ from those of `fixest`, whose normalization is another, by
+#' a constant within each connected component (the difference of the two
+#' normalizations of the fixed effect of the level without weight). The
+#' demeaned values of the other rows do not depend on the normalization.
 #'
 #' **The values of the fixed effects** (`fixef = TRUE`) are, for each fixed
 #' effect, a `G_k x p` matrix `A_k` (`p` the columns of `X`) such that, on
@@ -147,7 +159,9 @@
 #' the normalization is that of the solver. The fixed effect with the most
 #' levels (the first of them on ties) has no reference; for each other
 #' fixed effect, the first level (the lowest code) of each connected
-#' component of its graph with the largest fixed effect is set to zero.
+#' component of its graph with the largest fixed effect is set to zero
+#' (two levels are connected when rows of positive weight link them). A
+#' level without weight is set to zero, whatever its fixed effect.
 #' With three or more fixed effects whose system is singular beyond those
 #' references (firms assigned round robin over years, a fixed effect nested
 #' in another), the Cholesky factorization sets the levels of its
@@ -307,40 +321,25 @@ demean_xtx <- function(X, f, weights = NULL, tol = 1e-10, iter = 10L, na.rm = TR
         keep <- NULL
         drop <- function(bad) if (any(bad)) keep <<- if (is.null(keep)) !bad else keep & !bad
         for (v in f) if (anyNA(v)) drop(is.na(v))
-        zero <- FALSE
         if (!is.null(weights)) {
             if (any(weights < 0, na.rm = TRUE)) stop(xf_weights_msg, call. = FALSE)
             weights <- as.double(weights)
             drop(!is.finite(weights))
-            zero <- any(weights == 0, na.rm = TRUE)
         }
         rows <- function(v) if (is.matrix(v)) v[keep, , drop = FALSE] else v[keep]
+        ## (levels whose weights are all zero are kept, as in fixest: their
+        ## value is 0, see xf_fe_system())
         run <- function() {
-            repeat {
-                if (!is.null(keep) && !any(keep)) stop("0 (non-NA) cases", call. = FALSE)
-                cds <- lapply(f, function(v) {
-                    if (!is.null(keep)) v <- v[keep]
-                    key_codes(structure(list(v = v), class = "data.frame", row.names = .set_row_names(length(v))))
-                })
-                wk <- if (is.null(keep)) weights else weights[keep]
-                ## the rows of levels whose weights are all zero: removed,
-                ## and the levels coded again
-                if (zero) {
-                    bad <- Reduce(`|`, lapply(cds, function(cd) {
-                        (group_sums(wk, cd$codes)[, 1L] == 0)[cd$codes$codes]
-                    }))
-                    if (any(bad)) {
-                        b <- logical(n)
-                        b[if (is.null(keep)) seq_len(n) else which(keep)] <- bad
-                        drop(b)
-                        next
-                    }
-                }
-                res <- xf_demean(if (is.null(keep)) xs else lapply(xs, rows), lapply(cds, `[[`, "codes"),
-                                 wk, tol, iter, counts = lapply(cds, `[[`, "n"))
-                if (!is.null(res)) res$levels <- lapply(cds, function(cd) cd$levels[[1L]])
-                return(res)
-            }
+            if (!is.null(keep) && !any(keep)) stop("0 (non-NA) cases", call. = FALSE)
+            cds <- lapply(f, function(v) {
+                if (!is.null(keep)) v <- v[keep]
+                key_codes(structure(list(v = v), class = "data.frame", row.names = .set_row_names(length(v))))
+            })
+            res <- xf_demean(if (is.null(keep)) xs else lapply(xs, rows), lapply(cds, `[[`, "codes"),
+                             if (is.null(keep)) weights else weights[keep], tol, iter,
+                             counts = lapply(cds, `[[`, "n"))
+            if (!is.null(res)) res$levels <- lapply(cds, function(cd) cd$levels[[1L]])
+            res
         }
         ## Non-finite values of X show in the sums of the first pass (NULL):
         ## their rows are then found and dropped, and the levels coded again.
@@ -518,8 +517,8 @@ xf_demean <- function(X, codes, w = NULL, tol = 1e-10, iter = 10L, counts = NULL
     nk <- lapply(seq_along(codes), function(k) {
         if (is.null(w)) xf_p_groupcount(codes[[k]], counts[[k]]) else group_sums(w, codes[[k]])[, 1L]
     })
-    if (any(vapply(nk, function(v) any(!(v > 0)), NA)))
-        stop("A fixed-effect level has no row (or only rows of zero weight).", call. = FALSE)
+    ## (a level without weight, no row or only rows of zero weight, has an
+    ## undefined value: the solver sets it to 0, see xf_fe_system())
     sw <- sum(nk[[1L]])
     ## t(N_ab), as xf_absorb() hands them to the system; built once, with
     ## its factor or preconditioner, for every solve below
@@ -566,8 +565,9 @@ xf_demean <- function(X, codes, w = NULL, tol = 1e-10, iter = 10L, counts = NULL
         steps <- steps + 1L
         for (k in seq_along(fe)) fe[[k]] <- fe[[k]] + d$A[[k]]
     }
+    ## (err = 0 with size NaN: every weight zero, X returned as it is)
     list(x = if (one) E[[1L]] else E, fe = fe,
          info = c(list(passes = 2L + steps, solves = solves,
-                       error = if (iter > 0L) ifelse(size > 0, err / size, 0) else rep(NA_real_, length(floor)),
+                       error = if (iter > 0L) ifelse(size > 0 & err > 0, err / size, 0) else rep(NA_real_, length(floor)),
                        converged = if (iter > 0L) all(done) else NA), sol$info))
 }

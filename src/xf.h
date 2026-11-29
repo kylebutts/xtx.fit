@@ -48,7 +48,7 @@ static inline void xf_check_codes(SEXP codes_, int G)
 }
 
 /* fe_solver.c */
-SEXP xf_fe_components(SEXP, SEXP, SEXP, SEXP);
+SEXP xf_fe_components(SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP xf_fe_ichol(SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP xf_fe_pcg(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);
 SEXP xf_fe_scan(SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP, SEXP);

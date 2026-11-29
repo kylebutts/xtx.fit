@@ -155,12 +155,25 @@ missing or non-finite value in \code{X}, a missing value in \code{f}, or a missi
 or infinite weight are removed (\code{na.rm = TRUE}) or returned as rows of
 \code{NA} (\code{na.rm = FALSE}). Rows with a zero weight are kept, as in \code{fixest}:
 their demeaned values are their values less the fixed effects estimated
-on the other rows. Rows of a level whose weights are all zero (its
-fixed effect is not defined) are removed as missing. With \code{coded = TRUE} the caller guarantees complete rows: \code{X} and \code{weights} must not
-hold missing or infinite values (an error when the sums of squares of
-\code{X} are not finite, without saying which rows), no row is removed, rows
-with a zero weight are kept, and every level \verb{1..G_k} of every fixed
-effect must have a row with a positive weight (an error otherwise).
+on the other rows. With \code{coded = TRUE} the caller guarantees complete
+rows: \code{X} and \code{weights} must not hold missing or infinite values (an
+error when the sums of squares of \code{X} are not finite, without saying
+which rows), no row is removed, and rows with a zero weight are kept.
+
+\strong{Levels without weight.} In both modes, a level of a fixed effect
+whose weights are all zero (or, with \code{coded = TRUE}, a level \verb{1..G_k}
+without a row) is kept, as in \code{fixest} (whose \code{feglm()} can give such
+levels to \code{demean()}). Its fixed effect is not defined: it does not
+enter the weighted normal equations, which any value solves. It is set
+to 0, as \code{fixest} sets it, and the demeaned values of its rows are their
+values less the fixed effects of their other levels (with one fixed
+effect, their values). With two or more fixed effects, those other
+fixed effects are known only up to the normalization (see \emph{The values
+of the fixed effects}), and so are the demeaned values of these rows:
+they differ from those of \code{fixest}, whose normalization is another, by
+a constant within each connected component (the difference of the two
+normalizations of the fixed effect of the level without weight). The
+demeaned values of the other rows do not depend on the normalization.
 
 \strong{The values of the fixed effects} (\code{fixef = TRUE}) are, for each fixed
 effect, a \verb{G_k x p} matrix \code{A_k} (\code{p} the columns of \code{X}) such that, on
@@ -169,7 +182,9 @@ demeaned values; rows of zero weight included). They are not unique:
 the normalization is that of the solver. The fixed effect with the most
 levels (the first of them on ties) has no reference; for each other
 fixed effect, the first level (the lowest code) of each connected
-component of its graph with the largest fixed effect is set to zero.
+component of its graph with the largest fixed effect is set to zero
+(two levels are connected when rows of positive weight link them). A
+level without weight is set to zero, whatever its fixed effect.
 With three or more fixed effects whose system is singular beyond those
 references (firms assigned round robin over years, a fixed effect nested
 in another), the Cholesky factorization sets the levels of its

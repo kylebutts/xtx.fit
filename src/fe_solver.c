@@ -34,17 +34,23 @@ static int uf_find(int *parent, int x)
 }
 
 /* Components of the bipartite graph with edges (i[e], j[e]) (0-based, i in
-   0..Ga-1, j in 0..Gb-1): the 1-based component of each b level, numbered
-   in order of first appearance among the b levels. */
-SEXP xf_fe_components(SEXP i_, SEXP j_, SEXP Ga_, SEXP Gb_)
+   0..Ga-1, j in 0..Gb-1) whose weight x[e] is not zero: the 1-based
+   component of each b level, numbered in order of first appearance among
+   the b levels.  An entry of a weighted crosstab that is exactly zero
+   (rows of zero weight only) couples nothing in the FE system, so it is
+   not an edge: a level whose weights are all zero is a component of its
+   own, and the levels that only it linked are in separate components. */
+SEXP xf_fe_components(SEXP i_, SEXP j_, SEXP x_, SEXP Ga_, SEXP Gb_)
 {
     R_xlen_t ne = XLENGTH(i_);
     int Ga = asInteger(Ga_), Gb = asInteger(Gb_);
     const int *ii = INTEGER(i_), *jj = INTEGER(j_);
+    const double *xx = REAL_RO(x_);
     int N = Ga + Gb;
     int *parent = (int *) R_alloc((size_t)N, sizeof(int));
     for (int v = 0; v < N; v++) parent[v] = v;
     for (R_xlen_t e = 0; e < ne; e++) {
+	if (xx[e] == 0) continue;
 	int ra = uf_find(parent, ii[e]), rb = uf_find(parent, Ga + jj[e]);
 	if (ra != rb) parent[ra] = rb;
     }
