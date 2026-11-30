@@ -286,14 +286,14 @@ nd_bad <- data.frame(x = factor(c("a", "b")), f = factor(c("1", "2")),
                      ch = c("u", "v"), lg = c(TRUE, FALSE))
 msg <- tryCatch(predict(lm(y ~ x + f, dt), nd_bad), error = conditionMessage)
 expect_true(grepl("fitted with type", msg))
-spec <- design_matrix(design_matrix(y ~ x + f, dt), newdata = NULL)
+spec <- design_matrix(design_matrix(y ~ x + f, dt), output = "plan")
 expect_error(design_matrix(spec, nd_bad), msg, fixed = TRUE)
 expect_error(design_matrix(design_matrix(y ~ x + f, dt), nd_bad), msg, fixed = TRUE)
 expect_error(design_matrix(plan_of(y ~ x + f, dt), nd_bad), msg, fixed = TRUE)
 fit <- lm_xtx(y ~ x + f, dt)
 expect_error(predict(fit, nd_bad), msg, fixed = TRUE)
 # the plan's fast path is learned from good data, then gets bad data
-p_lazy <- design_matrix(design_matrix(y ~ x + f, dt), newdata = NULL)
+p_lazy <- design_matrix(design_matrix(y ~ x + f, dt), output = "plan")
 invisible(design_matrix(p_lazy, dt[1:3, ]))
 expect_error(design_matrix(p_lazy, nd_bad), msg, fixed = TRUE)
 # two variables of the wrong type

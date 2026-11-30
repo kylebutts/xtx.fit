@@ -285,5 +285,5 @@ xf_lm <- function(x, y, weights = NULL, offset = NULL, compress = "auto",
 ## The design specification for predictions on new data (NULL when the
 ## design cannot be reused, such as a dense design from a fitted model).
 xf_spec <- function(x) {
-    tryCatch(design_matrix(x, newdata = NULL), error = function(e) NULL)
+    tryCatch(design_matrix(x, output = "plan"), error = function(e) NULL)
 }
