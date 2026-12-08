@@ -92,6 +92,26 @@ expect_identical(.Call(clf("xf_binomial_ll"), tr, yb, W, p),
                                                  r_ifelse(kk > 0, kk * log(p), 0) +
                                                  r_ifelse(mm - kk > 0, (mm - kk) * log(1 - p), 0)))
 
+## Fused logit trial state: zeros in the weights, fractional responses,
+## offsets, and R's tail clamps at and beyond +/-30.
+eta_logit <- c(-Inf, -31, -30, -2, 0, 2, 30, 31, Inf)
+y_logit <- c(0, 1, 0.5, 1, 0, 0.75, 1, 0, 1)
+w_logit <- c(0, 1, 2, 0, 1, 2, 1, 0.5, 1)
+family_logit <- binomial()
+mu_logit <- family_logit$linkinv(eta_logit)
+for (off in list(0, seq_along(eta_logit) / 10)) {
+    state <- .Call(clf("xf_glm_logit_state"), eta_logit, y_logit, w_logit, off)
+    working <- xf_c_irls_working(w_logit, eta_logit, mu_logit, y_logit, off,
+                                family_logit$variance(mu_logit), family_logit$mu.eta(eta_logit))
+    expect_identical(state[[1L]], mu_logit)
+    expect_identical(state[2:3], working[1:2])
+    expect_identical(state[[4L]], sum(family_logit$dev.resids(y_logit, mu_logit, w_logit)))
+    expect_true(state[[5L]])
+    expect_true(state[[6L]])
+    expect_false(state[[7L]])
+}
+expect_null(.Call(clf("xf_glm_logit_state"), replace(eta_logit, 1L, NaN), y_logit, w_logit, 0))
+
 ## The fused primitives (primitives_fused.R): the kernels on plain doubles,
 ## the generic code on other vectors (here named ones) and on remote
 ## columns, with the same values

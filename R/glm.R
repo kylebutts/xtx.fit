@@ -427,11 +427,24 @@ xf_glm_units <- function(x, y, W, off, tol, C = 0, n = W, cbind = FALSE) {
 ## `iter`, `conv`, `boundary`, and `eta`, `mu` and `dev` at theta.
 xf_irls <- function(u, cf, control, nobs, start = NULL, eta = NULL) {
     offset <- function(eta) if (identical(u$off, 0)) eta else eta + u$off
+    fused_logit <- u$np > 0L && cf$binomial && cf$link == "logit" &&
+        !isTRUE(u$table) && xf_plain(u$y) && xf_plain(u$W) && xf_plain(u$off)
     ## the fitted means and the deviance at a linear predictor; `valid`: no
     ## value that the family or the link refuse; `ok`: also a finite
     ## deviance; `extreme`: means numerically at the boundary (the sums count
     ## rows: valid() and boundary() are never NA)
     at <- function(eta) {
+        if (fused_logit && xf_plain(eta) && length(eta)) {
+            state <- .Call(C_xf_glm_logit_state, eta, u$y, u$W, u$off)
+            if (!is.null(state)) {
+                dev <- state[[4L]] + u$C
+                working <- if (state[[6L]])
+                    list(w2 = state[[2L]], z = state[[3L]], finite = state[[7L]])
+                return(list(eta = eta, mu = state[[1L]], dev = dev, valid = TRUE,
+                            ok = is.finite(dev), extreme = cf$family == "binomial" && state[[5L]],
+                            working = working))
+            }
+        }
         mu <- col_compute(cf$linkinv(eta), table = FALSE)
         v <- cf$valid(eta, mu)
         bd <- if (!is.null(cf$boundary)) cf$boundary(mu)
@@ -460,7 +473,7 @@ xf_irls <- function(u, cf, control, nobs, start = NULL, eta = NULL) {
     fit <- NULL
     conv <- boundary <- FALSE
     for (iter in seq_len(control$maxit)) {
-        wk <- xf_irls_working(u, cur, cf)
+        wk <- cur$working %||% xf_irls_working(u, cur, cf)
         if (is.null(wk)) {
             warning(gettextf("no observations informative at iteration %d", iter), call. = FALSE)
             break
@@ -507,6 +520,7 @@ xf_irls <- function(u, cf, control, nobs, start = NULL, eta = NULL) {
     if (cur$extreme)
         warning(if (cf$family == "binomial") "glm.fit: fitted probabilities numerically 0 or 1 occurred"
                 else "glm.fit: fitted rates numerically 0 occurred", call. = FALSE)
+    cur$working <- NULL
     c(cur, list(theta = theta, fit = fit, iter = iter, conv = conv, boundary = boundary))
 }
 

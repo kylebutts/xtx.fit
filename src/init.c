@@ -17,6 +17,7 @@ static const R_CallMethodDef CallEntries[] = {
     {"xf_demean_pass", (DL_FUNC) &xf_demean_pass, 7},
     {"xf_codes_range", (DL_FUNC) &xf_codes_range, 1},
     {"xf_glm_working", (DL_FUNC) &xf_glm_working, 7},
+    {"xf_glm_logit_state", (DL_FUNC) &xf_glm_logit_state, 4},
     {"xf_poisson_dev", (DL_FUNC) &xf_poisson_dev, 3},
     {"xf_binomial_ll", (DL_FUNC) &xf_binomial_ll, 4},
     {NULL, NULL, 0}

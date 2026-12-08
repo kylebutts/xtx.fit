@@ -163,6 +163,64 @@ SEXP xf_glm_working(SEXP W_, SEXP eta_, SEXP mu_, SEXP y_, SEXP off_, SEXP v_, S
     return out;
 }
 
+/* Evaluate one trial step for an in-memory binomial logit fit. Use the
+   same tails and deviance as stats' logit family. The inverse link and
+   derivative share the exponential, and the next working columns are
+   computed while the fitted mean is still in hand. NULL sends exceptional
+   inputs through the generic family code. */
+SEXP xf_glm_logit_state(SEXP eta_, SEXP y_, SEXP W_, SEXP off_)
+{
+    R_xlen_t n = XLENGTH(eta_), noff = XLENGTH(off_);
+    if (XLENGTH(y_) != n || XLENGTH(W_) != n || (noff != 1 && noff != n))
+        return R_NilValue;
+    const double *eta = REAL_RO(eta_), *y = REAL_RO(y_), *W = REAL_RO(W_),
+        *off = REAL_RO(off_);
+    SEXP out = PROTECT(allocVector(VECSXP, 7));
+    double *mu = REAL(SET_VECTOR_ELT(out, 0, allocVector(REALSXP, n)));
+    double *w2 = REAL(SET_VECTOR_ELT(out, 1, allocVector(REALSXP, n)));
+    double *z = REAL(SET_VECTOR_ELT(out, 2, allocVector(REALSXP, n)));
+    long double dev = 0.0;
+    int extreme = 0, informative = 0, finite = 1;
+    const double boundary = 10 * DBL_EPSILON;
+    for (R_xlen_t i = 0; i < n; i++) {
+        double e = eta[i], yi = y[i], wi = W[i];
+        if (ISNAN(e) || !R_FINITE(yi) || yi < 0 || yi > 1 ||
+            !R_FINITE(wi) || wi < 0) {
+            UNPROTECT(1);
+            return R_NilValue;
+        }
+        double t = e < -30.0 ? DBL_EPSILON
+            : (e > 30.0 ? 1.0 / DBL_EPSILON : exp(e));
+        double den = 1.0 + t;
+        double m = t / den;
+        mu[i] = m;
+        extreme |= (m > 1.0 - boundary || m < boundary);
+        if (wi == 0) {
+            w2[i] = z[i] = 0;
+            continue;
+        }
+
+        double a = yi != 0 ? yi * log(yi / m) : 0.0;
+        double b = yi != 1 ? (1.0 - yi) * log((1.0 - yi) / (1.0 - m)) : 0.0;
+        double contribution = 2.0 * wi * (a + b);
+        dev += contribution;
+
+        double derivative = (e < -30.0 || e > 30.0)
+            ? DBL_EPSILON : t / (den * den);
+        double variance = m * (1.0 - m);
+        w2[i] = wi * derivative * derivative / variance;
+        z[i] = (e - off[noff == 1 ? 0 : i]) + (yi - m) / derivative;
+        informative = 1;
+        finite &= R_FINITE(w2[i]) && R_FINITE(z[i]);
+    }
+    SET_VECTOR_ELT(out, 3, ScalarReal(xf_ld_value(dev)));
+    SET_VECTOR_ELT(out, 4, ScalarLogical(extreme));
+    SET_VECTOR_ELT(out, 5, ScalarLogical(informative));
+    SET_VECTOR_ELT(out, 6, ScalarLogical(finite));
+    UNPROTECT(1);
+    return out;
+}
+
 /* The Poisson deviance residuals of xf_glm_cf() in memory:
    y > 0 ? 2 w (y log(y / m) - (y - m)) : 2 m w, NA where y > 0 is NA
    (y, m, w of length 1 or n). */
